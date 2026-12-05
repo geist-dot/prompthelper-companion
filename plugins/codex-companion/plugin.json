@@ -1,0 +1,12 @@
+{
+  "name": "codex-companion",
+  "displayName": "Codex Companion",
+  "version": "0.1.0",
+  "description": "Connect Antigravity to the local headless Codex Companion via PromptHelper profiles, shared project folders, flexible sandbox permissions, and multi-turn thread continuity.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "列出当前 PromptHelper 的项目和提示词方案",
+    "用后端方案拉起一个 Codex 副手线程检查当前项目的后端逻辑",
+    "查看当前所有 Codex 副手线程状态与最近一次请求捕获"
+  ]
+}

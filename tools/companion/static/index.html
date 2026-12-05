@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="companion-token" content="__COMPANION_TOKEN__" />
+  <title>Codex 副手 · PromptHelper Companion</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23111113'/%3E%3Ccircle cx='8' cy='8' r='3.5' fill='%23EA005E'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <aside class="companion-shell" id="companion-win" data-surface="stage" data-layout="compact" data-state="idle" data-stage="idle" data-has-task="false" aria-label="Codex 副手侧栏">
+    <!-- Compact Header -->
+    <header class="win-chrome">
+      <div class="presence-cluster">
+        <span class="presence-dot" aria-hidden="true"></span>
+        <span class="presence-title" id="chrome-title">CODEX</span>
+        <span class="presence-sub" id="presence-state-label">待命 · 静候委托</span>
+      </div>
+      <div class="chrome-actions">
+        <button class="chrome-btn layout-switch-btn" id="btn-window-mode" type="button" title="切换宽画布 / 紧凑侧栏">展开</button>
+        <button class="chrome-btn dev-switch-btn" id="btn-surface-toggle" type="button" title="切换开发者控制台 / 主仪态屏">
+          <span class="dev-dot" aria-hidden="true"></span><span id="surface-toggle-label">开发者</span>
+        </button>
+        <button class="chrome-btn" id="btn-theme" type="button" title="切换深色/浅色">浅色</button>
+        <button class="chrome-btn" id="btn-refresh" type="button" title="刷新状态">刷新</button>
+      </div>
+    </header>
+    <!-- Teenage Engineering 1px Global Event-Driven Signal Rail (static 1px when idle) -->
+    <div class="signal-rail-wrap" aria-hidden="true">
+      <div class="signal-rail-track" id="chrome-signal-rail"></div>
+    </div>
+
+    <!-- ============================================================
+         SURFACE 1: STAGE (终末地 / 莱茵生命 宽窄双态 · 战术镜头与分镜主屏)
+         ============================================================ -->
+    <div class="surface-stage" id="surface-stage">
+      <div class="stage-scroll">
+        <!-- 1. Editorial Header (Full Standby Card when idle; Razor-Thin Tactical HUD Bar when task active) -->
+        <section class="ef-hero" id="stage-hero" aria-label="实时协作遥测">
+          <div class="ef-hatch-strip">
+            <span class="ef-brand-tag">ENDFIELD // CDX</span>
+            <span class="ef-hud-compact-title" id="stage-hud-inline-title"></span>
+            <div class="ef-hatch-right">
+              <span class="ef-hud-inline-metrics" id="stage-hud-inline-metrics"></span>
+              <span class="ef-status-stamp" id="stage-phase-badge">STANDBY</span>
+            </div>
+          </div>
+
+          <div class="ef-hero-body">
+            <div class="ef-bracket-row">
+              <span class="ef-seq-tag" id="stage-metric-seq">&lt; -- &gt;</span>
+              <span class="ef-metrics-mono">
+                <span id="stage-metric-elapsed">00.0s</span>
+                <span class="ef-sep">·</span>
+                <span id="stage-metric-stream">0 TOK</span>
+                <span class="ef-sep">·</span>
+                <span id="stage-tok">00 EVT</span>
+              </span>
+            </div>
+
+            <div class="ef-headline" id="stage-task-text">[ 静候 Antigravity 派发委托 ]</div>
+            <div class="ef-subline" id="stage-live-detail">无头引擎就绪 · 等待任务信号接入</div>
+
+            <div class="ef-meta-tags">
+              <span class="ef-tag accent" id="stage-pill-profile">—</span>
+              <span class="ef-tag" id="stage-pill-sandbox">workspace-write</span>
+              <span class="ef-tag dim" id="stage-thread-id">NONE</span>
+            </div>
+          </div>
+
+          <!-- Teenage Engineering 1px Stepped Signal Meter -->
+          <div class="ef-meter-wrap">
+            <div class="telem-meter" id="telem-signal-bar" aria-hidden="true"></div>
+          </div>
+        </section>
+
+        <!-- 2. Ultra-Slim 1-Row Project Path Strip (Title + Chips + Copy Button) -->
+        <section class="ef-proj-strip" aria-label="项目路径快取">
+          <span class="ef-proj-title"><span class="ef-diamond muted">◆</span>PROJ</span>
+          <div class="st-proj-chips" id="stage-proj-chips" role="listbox" aria-label="选择项目"></div>
+          <button class="ef-copy-btn" id="stage-btn-copy-path" type="button">复制路径</button>
+        </section>
+
+        <!-- 3. UNDISPUTED HERO: Panoramic Endfield FLOW Canvas with Virtual Tactical Camera -->
+        <section class="ef-panel ef-flow-panel" aria-label="实时产出拓扑画布">
+          <div class="ef-panel-head">
+            <span class="ef-panel-title"><span class="ef-diamond">◆</span>FLOW // 实时产出拓扑</span>
+            <div class="ef-cam-controls">
+              <span class="ef-cam-coord" id="stage-cam-coord">CAM // FIT</span>
+              <button class="ef-cam-btn active" id="btn-cam-auto" type="button" title="自动跟拍最新操作节点">AUTO</button>
+              <button class="ef-cam-btn" id="btn-cam-fit" type="button" title="拉远俯瞰全景拓扑">全景</button>
+              <span class="ef-panel-badge" id="stage-graph-count">STANDBY</span>
+            </div>
+          </div>
+
+          <div class="ef-flow-viewport" id="stage-flow-viewport">
+            <div class="ef-flow-camera-rig" id="stage-flow-canvas">
+              <!-- Rendered dynamically: Multi-Branch Directory Tree + Smooth Bezier Curves + Reticle Lock -->
+            </div>
+
+            <!-- Wide-Mode Only: Borderless Floating Diegetic Live Stream (Oldest dim on top -> Newest bright at bottom) -->
+            <div class="ef-hud-stream" id="stage-hud-stream" aria-label="Codex 实时输出浮层">
+              <div class="ef-hud-stream-body" id="stage-hud-stream-lines"></div>
+            </div>
+          </div>
+
+          <div class="ef-flow-foot">
+            <span class="ef-coord" id="stage-focus-info">SYS.AIC // 拖拽平移画布 · 点击节点锁定镜头并复制</span>
+            <span class="ef-coord" id="stage-flow-meta-pill"></span>
+          </div>
+        </section>
+
+        <!-- 4. Honest Full-Width PRTS Storyboard Log (+ collapsible reply in compact mode) -->
+        <section class="ef-panel ef-log-panel" aria-label="分镜脉络与日志">
+          <div class="ef-panel-head">
+            <span class="ef-panel-title"><span class="ef-diamond muted">◆</span>PRTS // 分镜脉络日志</span>
+            <button class="chrome-btn" id="stage-open-dev" type="button" style="padding:0">开发者控制台 →</button>
+          </div>
+          <details class="stage-reply-details ef-compact-reply" id="stage-reply-details">
+            <summary>查看副手最新回复</summary>
+            <pre class="reply-box ef-stream-box" id="stage-reply-box">暂无回复内容</pre>
+          </details>
+          <div class="trace-list st-trace-list ef-storyboard-log" id="stage-trace-list"></div>
+        </section>
+      </div>
+
+      <!-- Sticky Bottom E-STOP Bar -->
+      <footer class="win-sticky-foot ef-foot">
+        <div class="foot-status" id="stage-foot-status">通道已连接 · 就绪</div>
+        <button class="ef-cta-btn" id="stage-primary-btn" type="button">暂停 Codex 介入</button>
+      </footer>
+    </div>
+
+    <!-- ============================================================
+         SURFACE 2: DEVELOPER CONSOLE (开发者紫 · 完整手动操作子视图)
+         ============================================================ -->
+    <div class="surface-dev hidden" id="surface-dev">
+      <!-- Vertical Stacked Slash-Command Index -->
+      <nav class="v-nav" role="navigation" aria-label="副手功能索引">
+        <div class="v-nav-row">
+          <button class="v-nav-btn" id="nav-collab" type="button" aria-expanded="true">
+            <span class="ph-slash" aria-hidden="true">/</span>
+            <span class="ph-dock-label ph-mono-state" id="lbl-collab">INTERVENE</span>
+          </button>
+          <div class="v-nav-right">
+            <span class="v-nav-hint" id="hint-collab">待命</span>
+          </div>
+        </div>
+
+        <div class="v-nav-row">
+          <button class="v-nav-btn" id="nav-profiles" type="button" aria-expanded="false">
+            <span class="ph-slash" aria-hidden="true">/</span>
+            <span class="ph-dock-label" id="lbl-profiles">方案</span>
+          </button>
+          <div class="v-nav-right">
+            <span class="v-nav-hint" id="hint-profile">—</span>
+            <button class="v-nav-plus" id="nav-quick-new" type="button" title="新建方案" aria-label="新建方案">＋</button>
+          </div>
+        </div>
+
+        <div class="v-nav-row">
+          <button class="v-nav-btn" id="nav-newchat" type="button" aria-expanded="false">
+            <span class="ph-slash" aria-hidden="true">/</span>
+            <span class="ph-dock-label" id="lbl-newchat">新建对话</span>
+          </button>
+          <div class="v-nav-right">
+            <span class="v-nav-hint" id="hint-newchat">后台发起</span>
+          </div>
+        </div>
+
+        <div class="v-nav-row" id="mode-nav-row">
+          <button class="v-nav-btn" id="nav-mode" type="button" aria-expanded="false">
+            <span class="ph-slash" aria-hidden="true">/</span>
+            <span class="ph-dock-label" id="lbl-mode">连续工作模式</span>
+          </button>
+          <div class="v-nav-right">
+            <span class="v-nav-hint" id="hint-mode">关</span>
+            <button class="v-mode-trigger" id="mode-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="切换工作模式">
+              <svg viewBox="0 0 16 16" fill="none"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Inline Full-Width Mode Candidate Drawer -->
+        <div class="v-mode-drawer hidden" id="mode-drawer" role="listbox" aria-label="工作模式候选菜单">
+          <div class="ph-mode-list" id="mode-list">
+            <div class="ph-mode-tracker" id="mode-tracker"></div>
+          </div>
+        </div>
+      </nav>
+
+      <!-- Single-Column Scrollable Body -->
+      <div class="win-body" id="win-body">
+        <div class="ph-rail-track" aria-hidden="true"><div class="ph-rail-cursor" id="rail-cursor"></div></div>
+
+        <!-- VIEW 1: INTERVENTION & LIVE THREAD -->
+        <div class="view-pane" id="view-collab">
+          <div class="ph-section">
+            <div class="ph-sec-label">
+              <span>活跃副手线程</span>
+              <span class="ph-sec-meta" id="collab-thread-id">NONE</span>
+            </div>
+            <select id="collab-thread-select" aria-label="切换活跃线程"></select>
+            <div class="handoff-task" id="collab-task-title">尚无副手线程；可由 Antigravity 通过 MCP 派发，或在「新建对话」中后台发起。</div>
+            <div class="meta-stack">
+              <div class="meta-line">
+                <span class="k">PROJECT</span>
+                <span class="meta-val-wrap">
+                  <span class="v" id="collab-active-project">—</span>
+                  <button class="chrome-btn" id="btn-copy-thread-path" type="button" title="复制当前线程的项目文件夹路径" style="padding:0 0 0 6px">复制</button>
+                </span>
+              </div>
+              <div class="meta-line"><span class="k">PROFILE</span><span class="v" id="collab-active-profile">—</span></div>
+              <div class="meta-line"><span class="k">SANDBOX</span><span class="v" id="collab-active-sandbox">workspace-write</span></div>
+              <div class="meta-line"><span class="k">BACKEND</span><span class="v" id="collab-backend-state">待命 · 无头引擎</span></div>
+            </div>
+
+            <div class="unknown-banner hidden" id="unknown-banner">
+              <div class="ph-note" id="unknown-note">该线程上次运行异常中断，需确认磁盘变更后解除挂起。</div>
+              <button class="action-btn danger full" id="btn-resolve-unknown" type="button" style="margin-top:6px">已核查，解除挂起</button>
+            </div>
+          </div>
+
+          <div class="ph-section">
+            <div class="ph-sec-label">
+              <span>副手最新回复</span>
+              <span class="ph-sec-meta" id="collab-token-meta"></span>
+            </div>
+            <pre class="reply-box" id="collab-reply-box">暂无回复内容</pre>
+            <div class="followup-box" id="followup-box">
+              <textarea id="collab-followup" rows="2" placeholder="向当前副手线程手动追问或补充指示…"></textarea>
+              <div class="row-split" style="margin-top:6px">
+                <button class="action-btn primary" id="btn-send-followup" type="button">发送追问</button>
+                <button class="action-btn danger" id="btn-interrupt" type="button">中断轮次</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="ph-section">
+            <div class="ph-sec-label">
+              <span>默认权限策略</span>
+              <span class="ph-sec-meta">LIVE</span>
+            </div>
+            <label class="field-label" for="perm-sandbox">沙箱权限（全局默认）</label>
+            <select id="perm-sandbox" aria-label="沙箱权限">
+              <option value="read-only">仅只读审阅 (read-only)</option>
+              <option value="workspace-write">当前项目可写 (workspace-write)</option>
+              <option value="danger-full-access">完全访问 (danger-full-access)</option>
+            </select>
+            <label class="field-label" for="perm-approval">命令审批策略</label>
+            <select id="perm-approval" aria-label="审批策略">
+              <option value="never">无头自动执行 (never)</option>
+              <option value="on-request">遇高危操作请求审批 (on-request)</option>
+            </select>
+            <div class="ph-note">优先级：单次调用 &gt; 方案预设 &gt; 此处全局默认。</div>
+          </div>
+
+          <div class="ph-section">
+            <div class="ph-sec-label">
+              <span>介入脉络</span>
+              <button class="chrome-btn" id="btn-copy-trace" type="button" style="padding:0">复制</button>
+            </div>
+            <div class="trace-list" id="trace-list"></div>
+          </div>
+
+          <div class="ph-section">
+            <details id="capture-details">
+              <summary>实际请求捕获 (capture.json)</summary>
+              <pre class="capture-pre" id="capture-pre">尚无请求捕获</pre>
+            </details>
+          </div>
+        </div>
+
+        <!-- VIEW 2: PROFILES -->
+        <div class="view-pane hidden" id="view-profiles">
+          <div class="ph-section">
+            <div class="ph-sec-label">
+              <span>方案与作用域</span>
+              <span class="ph-badge hidden" id="prof-builtin-badge">内置只读</span>
+            </div>
+            <div class="stack">
+              <select id="prof-select" aria-label="已保存方案"></select>
+              <div class="row-split">
+                <button class="action-btn" id="prof-add" type="button">新增方案</button>
+                <button class="action-btn danger" id="prof-del" type="button">删除当前</button>
+              </div>
+            </div>
+            <label class="ph-check-row">
+              <input type="checkbox" id="prof-default-enabled" />
+              <span>新建本地会话默认启用</span>
+            </label>
+            <div class="ph-note">与桌面版共用 profiles.json，修改即时同步。</div>
+          </div>
+
+          <div class="ph-section">
+            <div class="ph-sec-label"><span>基础信息与预设</span></div>
+            <label class="field-label" for="prof-name">方案名称</label>
+            <input type="text" id="prof-name" maxlength="120" placeholder="输入方案名称…" />
+            <label class="ph-check-row">
+              <input type="checkbox" id="prof-work-origin" role="switch" />
+              <span>使用 Work 来源 (serviceName)</span>
+            </label>
+            <label class="field-label" for="prof-sandbox">方案权限预设（可选）</label>
+            <select id="prof-sandbox" aria-label="方案权限预设">
+              <option value="">跟随全局默认</option>
+              <option value="read-only">仅只读审阅 (read-only)</option>
+              <option value="workspace-write">当前项目可写 (workspace-write)</option>
+              <option value="danger-full-access">完全访问 (danger-full-access)</option>
+            </select>
+          </div>
+
+          <div class="ph-section">
+            <div class="ph-sec-label"><span>指令正文</span></div>
+            <div class="row row-between" style="margin-bottom:5px">
+              <label class="field-label" style="margin:0" for="prof-base">基础指令</label>
+              <select id="prof-base-mode" class="compact-select" aria-label="基础指令模式">
+                <option value="native">保留原生</option>
+                <option value="replace">完全替换</option>
+              </select>
+            </div>
+            <textarea id="prof-base" placeholder="保留原生时折叠；切换「完全替换」后编辑…"></textarea>
+
+            <div class="row row-between" style="margin:10px 0 5px">
+              <label class="field-label" style="margin:0" for="prof-dev">开发者指令</label>
+              <select id="prof-dev-mode" class="compact-select" aria-label="开发者指令模式">
+                <option value="native">保留原生</option>
+                <option value="replace">完全替换</option>
+              </select>
+            </div>
+            <textarea id="prof-dev" placeholder="保留原生时折叠；空文本表示明确清空该字段…"></textarea>
+          </div>
+
+          <div class="ph-section">
+            <div class="ph-sec-label"><span>附加指令块</span></div>
+            <div class="row-split">
+              <div>
+                <label class="field-label" for="prof-nontechnical">日常工作交流</label>
+                <select id="prof-nontechnical" aria-label="日常工作交流">
+                  <option value="native">保留原样</option>
+                  <option value="on">加入</option>
+                  <option value="off">移除</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="prof-writing">写作块</label>
+                <select id="prof-writing" aria-label="写作块">
+                  <option value="native">保留原样</option>
+                  <option value="on">加入</option>
+                  <option value="off">移除</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW 3: NEW CHAT & PROJECTS -->
+        <div class="view-pane hidden" id="view-newchat">
+          <div class="ph-section">
+            <div class="ph-sec-label">
+              <span>后台发起会话</span>
+              <button class="chrome-btn" id="btn-toggle-add-proj" type="button" style="padding:0">＋ 登记项目</button>
+            </div>
+
+            <div class="add-proj-box hidden" id="add-proj-box">
+              <input type="text" id="new-proj-path" placeholder="输入本地项目文件夹绝对路径…" />
+              <div class="row" style="margin-top:6px">
+                <input type="text" id="new-proj-name" class="grow" placeholder="显示名称（可选）" />
+                <button class="action-btn primary" id="btn-add-proj" type="button">添加</button>
+              </div>
+            </div>
+
+            <div class="row row-between" style="margin:8px 0 4px">
+              <label class="field-label" style="margin:0" for="nc-project">目标项目</label>
+              <button class="chrome-btn" id="btn-copy-proj-path" type="button" title="复制所选项目的文件夹绝对路径" style="padding:0">复制路径</button>
+            </div>
+            <select id="nc-project" aria-label="目标项目"></select>
+            <div class="proj-path-preview" id="nc-project-path" title="点击复制路径"></div>
+
+            <label class="field-label" for="nc-profile">使用方案</label>
+            <select id="nc-profile" aria-label="使用方案"></select>
+
+            <label class="field-label" for="nc-sandbox">本次权限覆盖</label>
+            <select id="nc-sandbox" aria-label="本次权限覆盖">
+              <option value="">沿用方案 / 全局默认</option>
+              <option value="read-only">仅只读审阅 (read-only)</option>
+              <option value="workspace-write">当前项目可写 (workspace-write)</option>
+              <option value="danger-full-access">完全访问 (danger-full-access)</option>
+            </select>
+
+            <label class="ph-check-row">
+              <input type="checkbox" id="nc-work-origin" role="switch" />
+              <span>使用 Work 来源</span>
+            </label>
+
+            <label class="field-label" for="nc-prompt">首条任务指令</label>
+            <textarea id="nc-prompt" rows="3" placeholder="输入要委托给 Codex 副手的首条任务…"></textarea>
+            <div class="ph-note">经 prompt-proxy 注入选定方案，在无头 app-server 中建立真实上下文线程。</div>
+          </div>
+        </div>
+
+        <!-- VIEW 4: WORK MODE -->
+        <div class="view-pane hidden" id="view-mode">
+          <div class="ph-section">
+            <div class="ph-sec-label">
+              <span>模式状态</span>
+              <span class="ph-sec-meta" id="mode-meta-en">CONTINUOUS</span>
+            </div>
+            <div class="ph-note" id="mode-desc" style="margin-top:0"></div>
+            <label class="ph-check-row" style="margin-top:10px">
+              <input type="checkbox" id="mode-enabled-toggle" />
+              <span id="mode-toggle-label">开启连续工作模式</span>
+            </label>
+          </div>
+
+          <div class="ph-section hidden" id="mode-group-box">
+            <div class="ph-sec-label"><span>候选项目与共用方案</span></div>
+            <div class="list-box" id="mode-group-projects"></div>
+            <label class="field-label" for="mode-group-profile">群组共用方案</label>
+            <select id="mode-group-profile" aria-label="群组共用方案"></select>
+          </div>
+
+          <div class="ph-section hidden" id="mode-dev-box">
+            <div class="ph-sec-label"><span>项目专属方案绑定</span></div>
+            <div class="stack" id="mode-dev-projects"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sticky Bottom Primary Action Bar -->
+      <footer class="win-sticky-foot">
+        <div class="foot-status" id="foot-status">连接中…</div>
+        <button class="action-btn primary full" id="foot-primary-btn" type="button">暂停 Codex 介入</button>
+      </footer>
+    </div>
+  </aside>
+
+  <script src="/app.js"></script>
+</body>
+</html>

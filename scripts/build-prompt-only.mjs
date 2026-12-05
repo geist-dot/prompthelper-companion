@@ -1,0 +1,13 @@
+import {createRequire} from 'node:module';
+import {resolve, dirname} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {mkdir, writeFile} from 'node:fs/promises';
+const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
+const dependencyRoot=process.env.PROMPT_BUILD_DEPS;
+if (!dependencyRoot) throw Error('Set PROMPT_BUILD_DEPS to an installed explorer-ui node_modules directory');
+const require=createRequire(resolve(dependencyRoot,'package.json'));
+const {build}=require('esbuild');
+const out=resolve(root,'artifacts/prompt-only'); await mkdir(out,{recursive:true});
+const result=await build({entryPoints:[resolve(root,'packages/explorer-ui/src/prompt-only.ts')],bundle:true,format:'iife',minify:true,charset:'utf8',target:'chrome120',metafile:true,outfile:resolve(out,'explorer-prompts.js')});
+await writeFile(resolve(out,'metafile.json'),JSON.stringify(result.metafile,null,2));
+console.log('Built '+resolve(out,'explorer-prompts.js'));

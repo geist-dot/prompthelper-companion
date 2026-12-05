@@ -1,0 +1,104 @@
+﻿[CmdletBinding()]
+param(
+  [string]$DataRoot,
+  [int]$Port = 18765,
+  [switch]$NoWindow
+)
+$ErrorActionPreference = 'Stop'
+$companionDir = $PSScriptRoot
+$companionPy = Join-Path $companionDir 'companion.py'
+
+if (-not $DataRoot) {
+  $pkgData = Join-Path (Split-Path -Parent $companionDir) 'data'
+  if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $companionDir) 'prompt-proxy.exe')) {
+    $DataRoot = $pkgData
+  } else {
+    $repoData = Join-Path (Resolve-Path (Join-Path $companionDir '..\..\..\..\..')).Path 'outputs\PromptHelper-无控制台版\data'
+    $DataRoot = $repoData
+  }
+}
+$DataRoot = [IO.Path]::GetFullPath($DataRoot)
+$serverJson = Join-Path $DataRoot 'companion-runtime\server.json'
+$logDir = Join-Path (Split-Path -Parent $DataRoot) 'logs'
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+$errLog = Join-Path $logDir 'companion-server.err.log'
+$outLog = Join-Path $logDir 'companion-server.out.log'
+
+function Find-RealPython {
+  $candidates = @()
+  foreach ($cmd in (Get-Command python.exe -All -ErrorAction SilentlyContinue)) {
+    if ($cmd.Source -and ($cmd.Source -notmatch '\\WindowsApps\\')) {
+      $candidates += $cmd.Source
+    }
+  }
+  $candidates += @(
+    "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe",
+    "$env:LOCALAPPDATA\Programs\Python\Python311\python.exe",
+    "$env:LOCALAPPDATA\Programs\Python\Python313\python.exe"
+  )
+  foreach ($p in $candidates) {
+    if ($p -and (Test-Path -LiteralPath $p)) { return $p }
+  }
+  throw "未找到可用的 Python 可执行文件（python.exe）。"
+}
+
+function Test-CompanionHealthy([string]$JsonPath) {
+  if (-not (Test-Path -LiteralPath $JsonPath)) { return $null }
+  try {
+    $info = Get-Content -LiteralPath $JsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $resp = Invoke-RestMethod -Uri ("http://127.0.0.1:{0}/api/health" -f $info.port) -Headers @{ 'X-Companion-Token' = $info.token } -TimeoutSec 2
+    if ($resp.ok) { return $info }
+  } catch { }
+  return $null
+}
+
+$running = Test-CompanionHealthy $serverJson
+if (-not $running) {
+  $pyExe = Find-RealPython
+  $argStr = ('-B "{0}" --data-root "{1}" serve --port {2}' -f $companionPy, $DataRoot, $Port)
+  Start-Process -FilePath $pyExe -ArgumentList $argStr -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog | Out-Null
+  $deadline = [DateTime]::UtcNow.AddSeconds(12)
+  while ([DateTime]::UtcNow -lt $deadline) {
+    Start-Sleep -Milliseconds 250
+    $running = Test-CompanionHealthy $serverJson
+    if ($running) { break }
+  }
+  if (-not $running) {
+    $detail = if (Test-Path -LiteralPath $errLog) { (Get-Content -LiteralPath $errLog -Raw -ErrorAction SilentlyContinue) } else { '' }
+    throw ("PromptHelper Companion 服务未能在 12 秒内就绪。`n" + $detail)
+  }
+}
+
+$url = "http://127.0.0.1:$($running.port)/"
+Write-Host "PromptHelper Companion running at $url (PID $($running.pid))"
+
+if ($NoWindow) { exit 0 }
+
+$browser = @(
+  'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
+  'C:\Program Files\Microsoft\Edge\Application\msedge.exe',
+  'C:\Program Files\Google\Chrome\Application\chrome.exe'
+) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+
+if (-not $browser) {
+  Start-Process $url
+  exit 0
+}
+
+Add-Type -AssemblyName System.Windows.Forms
+$screen = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$winW = 340
+$winH = [Math]::Min(860, [Math]::Max(620, $screen.Height - 40))
+$posX = [Math]::Max(20, $screen.Right - $winW - 14)
+$posY = $screen.Top + 20
+$profileDir = Join-Path $DataRoot 'companion-runtime\window-profile'
+New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
+
+Start-Process -FilePath $browser -ArgumentList @(
+  "--app=$url",
+  "--user-data-dir=$profileDir",
+  "--window-size=$winW,$winH",
+  "--window-position=$posX,$posY",
+  '--disable-extensions',
+  '--no-first-run'
+) | Out-Null

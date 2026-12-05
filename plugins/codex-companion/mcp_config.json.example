@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "codex-companion": {
+      "command": "<PYTHON_EXECUTABLE>",
+      "args": [
+        "-B",
+        "<PATH_TO_COMPANION_MCP_PY>"
+      ],
+      "env": {
+        "PYTHONUTF8": "1",
+        "PROMPT_HELPER_DATA_ROOT": "<PATH_TO_SHARED_DATA>"
+      }
+    }
+  }
+}

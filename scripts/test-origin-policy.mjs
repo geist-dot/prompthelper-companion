@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {mkdir} from 'node:fs/promises';
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+const {build}=createRequire(process.env.PROMPT_BUILD_DEPS+'/package.json')('esbuild');await mkdir('artifacts/origin-policy',{recursive:true});
+for(const [entry,name] of [['origin','origin'],['policy','policy']])await build({entryPoints:[`packages/explorer-ui/src/features/prompt-profiles/${entry}.ts`],bundle:true,platform:'node',format:'esm',outfile:`artifacts/origin-policy/${name}.mjs`});
+const {originForCreate,originEvidence}=await import(pathToFileURL(resolve('artifacts/origin-policy/origin.mjs')));
+const {freshSettings,sameProfile,parseSettings}=await import(pathToFileURL(resolve('artifacts/origin-policy/policy.mjs')));
+const original={serviceName:'codex_work_desktop',cwd:'C:/one',permissionsConfig:{x:1}};
+const ordinary=originForCreate(original,'codex');assert(!Object.hasOwn(ordinary,'serviceName'));assert.equal(original.serviceName,'codex_work_desktop');assert.deepEqual(ordinary.permissionsConfig,original.permissionsConfig);
+const work=originForCreate({serviceName:'custom',cwd:'C:/one'},'work');assert.equal(work.serviceName,'codex_work_desktop');
+assert.deepEqual(originForCreate(original,undefined),original);assert.deepEqual(originEvidence(ordinary),{present:false,serviceName:null});assert.deepEqual(originEvidence(work),{present:true,serviceName:'codex_work_desktop'});
+const s=freshSettings(),p=s.profiles[0],legacy=structuredClone(p);delete legacy.origin;assert.equal(p.origin,'codex');assert(!sameProfile(p,legacy));p.origin='native';assert(sameProfile(p,legacy));p.origin='work';assert(!sameProfile(p,legacy));
+assert.equal(parseSettings(JSON.stringify({...s,profiles:[legacy]})).profiles[0].origin,undefined);
+p.origin='unsupported';assert.throws(()=>parseSettings(JSON.stringify(s)),/Invalid origin/);
+console.log('Origin selection: early service-name semantics, legacy compatibility, snapshot comparison and validation passed.');

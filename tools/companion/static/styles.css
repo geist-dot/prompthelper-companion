@@ -727,6 +727,8 @@ body.light .surface-stage {
 }
 .flow-curve.active { stroke: var(--ph-stage-accent); stroke-width: 1.75; }
 .flow-curve.done { stroke: var(--ph-stage-accent); opacity: 0.72; }
+.flow-curve.long-arc { stroke-width: 1.2; opacity: 0.62; }
+.flow-curve.long-arc.lit { opacity: 1; stroke-width: 1.75; }
 .flow-curve.standby { stroke: var(--ef-border-hi); stroke-dasharray: 4 3; }
 .flow-curve.cross-ref {
   stroke: var(--ph-stage-accent);

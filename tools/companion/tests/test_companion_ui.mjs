@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 
 const companionDir = resolve(import.meta.dirname, '..');
 const sourceRoot = resolve(companionDir, '..', '..');
-const shotsDir = resolve(sourceRoot, 'artifacts', 'companion-ui');
+const shotsDir = process.env.COMPANION_SHOTS_DIR || await mkdtemp(join(tmpdir(), 'companion-ui-shots-'));
 await mkdir(shotsDir, { recursive: true });
 
 const workTmp = await mkdtemp(join(tmpdir(), 'companion-ui-e2e-'));
@@ -22,7 +22,7 @@ await new Promise((res, rej) => {
   p.on('exit', (code) => (code === 0 ? res() : rej(new Error('fake backend compile failed'))));
 });
 const fakeExe = join(workTmp, 'fake-app-server.exe');
-const proxyExe = resolve(process.env.PROMPT_HELPER_PROXY_EXE || join(sourceRoot, 'artifacts/prompt-proxy-test/proxy.exe'));
+const proxyExe = resolve('outputs/PromptHelper-无控制台版/prompt-proxy.exe');
 await copyFile(resolve(sourceRoot, 'packages/explorer-ui/src/features/prompt-profiles/native-blocks.json'), join(dataDir, 'native-blocks.json'));
 
 const srv = spawn(
@@ -51,8 +51,152 @@ const playwright = await import(pathToFileURL(resolve(process.env.PLAYWRIGHT_MOD
 const browser = await playwright.chromium.launch({ headless: true, executablePath: process.env.PROMPT_TEST_BROWSER });
 
 try {
+  for (const [scenario, kinds] of Object.entries({
+    standby: [], single: ['file_read'], three: Array(3).fill('file_edit'),
+    dense4: ['file_read', 'file_edit', 'command', 'file_edit'],
+    groups: ['file_edit', 'command', 'output'],
+    dense9: ['file_read', 'file_edit', 'command', 'file_edit', 'tool', 'file_read', 'file_read', 'file_edit', 'output', 'command', 'output'],
+    five: [...Array(4).fill('file_read'), ...Array(5).fill('file_edit'), 'command', 'file_read'],
+    four: ['file_read','file_edit','file_edit','tool','output'],
+    seven: [...Array(4).fill('command'), 'file_read','file_edit','file_read','file_edit','tool','file_read','output'],
+    twelve: Array(12).fill('file_read'),
+    guard: Array(12).fill('file_edit'),
+    sevenMulti: Array(21).fill('file_edit'),
+    twelveMulti: Array(36).fill('file_edit'),
+    converge: ['file_edit','file_edit','file_read','command','command','file_read','file_edit','command','output'],
+  })) {
+    const probe = await browser.newPage();
+    try {
+      const groupNames = scenario === 'groups' ? ['SRC', 'SHELL', 'OUTPUT'] :
+        scenario === 'dense9' ? [...Array(9).fill('SRC'), 'SHELL', 'OUTPUT'] :
+        scenario === 'five' ? ['A','A','A','A','B','B','B','C','C','D','E'] :
+        scenario === 'four' ? ['A','B','B','C','D'] :
+        scenario === 'seven' ? ['SHELL','SHELL','SHELL','SHELL','SRC','SRC','LIB','DOC','MCP','TEST','OUTPUT'] :
+        scenario === 'twelve' ? kinds.map((_,i) => 'G'+i) :
+        scenario === 'guard' ? kinds.map((_,i) => 'G'+Math.floor(i/4)) :
+        scenario === 'converge' ? ['SRC','SRC','SRC','SHELL','SHELL','LIB','LIB','TEST','OUTPUT'] :
+        scenario.endsWith('Multi') ? kinds.map((_,i) => 'G'+Math.floor(i/3)) : kinds.map(() => 'SRC');
+      const artifacts = kinds.map((kind, i) => ({
+        id: 'g' + i, kind, group_name: groupNames[i],
+        label: kind, detail: kind, created_at: i + 1, updated_at: i + 1,
+        refs: scenario === 'converge'
+          ? (i === 7 ? ['g1', 'g6'] : i === 8 ? ['g4', 'g7'] : [])
+          : [],
+      }));
+      await probe.route('**/api/bootstrap', async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...await response.json(), artifacts, threads: [] } });
+      });
+      await probe.goto(url);
+      await probe.locator('[data-node-id="' + (kinds.length ? 'g0' : 's1') + '"]').waitFor();
+      const { paths, boxes, ports, w, h } = await probe.locator('svg.flow-svg').evaluate(svg => ({
+        paths: [...svg.querySelectorAll('.flow-curve')].map(p => ({
+          d: p.getAttribute('d'),
+          isLongArc: p.getAttribute('data-long-arc') === '1',
+        })),
+        boxes: [...svg.querySelectorAll('polygon[data-node-id]')].map(p => {
+          const { x, y, width, height } = p.getBBox();
+          return { id: p.dataset.nodeId, x, y, width, height };
+        }), ports: [...svg.querySelectorAll('polygon.flow-diamond-port')].map(el => {
+          const b = el.getBBox(); return [b.x + b.width / 2, b.y + b.height / 2];
+        }), w: svg.viewBox.baseVal.width, h: svg.viewBox.baseVal.height,
+      }));
+      const minEdges = kinds.length ? kinds.length + new Set(groupNames).size + 1 : 7;
+      assert.ok(paths.length >= minEdges, scenario + ': expected at least ' + minEdges + ' edges, got ' + paths.length);
+      const incoming = new Map();
+      let longArcCount = 0;
+      let underpassCount = 0;
+      const drops = paths.map(({ d, isLongArc }) => {
+        if (isLongArc) longArcCount++;
+        assert.deepEqual(d.match(/[A-Za-z]/g), ['M', 'C'], scenario + ': expected a single cubic');
+        const [x1,y1,c1x,c1y,c2x,c2y,x2,y2] = d.match(/-?\d+(?:\.\d+)?/g).map(Number);
+        assert.equal(c1y, y1); assert.equal(c2y, y2);
+        const fromBox = boxes.find(b => Math.abs(b.x + b.width - x1) < 0.05 && Math.abs(b.y + b.height / 2 - y1) < 0.05);
+        const toBox = boxes.find(b => Math.abs(b.x - x2) < 0.05 && Math.abs(b.y + b.height / 2 - y2) < 0.05);
+        assert.ok(fromBox, 'missing source box for ' + d);
+        assert.ok(toBox, 'missing target box for ' + d);
+        if (!incoming.has(toBox.id)) incoming.set(toBox.id, []);
+        incoming.get(toBox.id).push(fromBox.id);
+        for (const [x,y] of [[x1,y1],[x2,y2]]) {
+          assert.ok(ports.some(([px,py]) => Math.hypot(px-x,py-y) < 0.05), d);
+        }
+        // Both coordinates are monotone (c1x, c2x lie strictly within [x1, x2]).
+        assert.ok(x1 < x2);
+        assert.ok(c1x >= x1 && c1x <= c2x && c2x <= x2, 'non-monotone cubic ' + d);
+        const yAt = x => {
+          let lo = 0, hi = 1;
+          for (let i = 0; i < 40; i++) {
+            const t = (lo+hi)/2, u = 1-t;
+            if (u**3*x1 + 3*u*u*t*c1x + 3*u*t*t*c2x + t**3*x2 < x) lo = t; else hi = t;
+          }
+          const t = (lo+hi)/2;
+          return y1 + (y2-y1)*t*t*(3-2*t);
+        };
+        let crossedBoxes = 0;
+        let coveredLen = 0;
+        for (const b of boxes) {
+          const left = Math.max(x1,b.x), right = Math.min(x2,b.x+b.width);
+          if (left >= right) continue;
+          const a = yAt(left), z = yAt(right);
+          if (!(Math.max(a,z) <= b.y+1e-7 || Math.min(a,z) >= b.y+b.height-1e-7)) {
+            crossedBoxes++;
+            coveredLen += (right - left);
+          }
+        }
+        if (isLongArc) {
+          assert.ok(crossedBoxes <= 2 && coveredLen <= 285, `${scenario}: long-arc exceeded underpass budget (${crossedBoxes} boxes, ${coveredLen.toFixed(1)}px): ${d}`);
+          if (crossedBoxes > 0) underpassCount++;
+        } else {
+          assert.equal(crossedBoxes, 0, `${scenario}: regular curve crosses ${crossedBoxes} box(es): ${d}`);
+        }
+        return Math.abs(y2 - y1);
+      });
+      const cy = b => b.y + b.height / 2;
+      const hubs = boxes.filter(b => b.id.startsWith('grp-'));
+      // Parabolic envelope + long-arc overpass + real convergence invariants:
+      const directHubs = hubs.filter(b => (incoming.get(b.id) || []).includes('node-cdx'));
+      assert.ok(directHubs.length >= 1, scenario + ': expected at least 1 CODEX branch');
+      for (const hub of hubs) {
+        const railStarts = boxes.filter(b => (incoming.get(b.id) || []).includes(hub.id));
+        assert.ok(railStarts.length >= 1 && railStarts.length <= 2, scenario + ': rails from ' + hub.id + ' = ' + railStarts.length);
+      }
+      if (scenario === 'standby') {
+        assert.equal((incoming.get('grp-OUTPUT') || []).length, 2, 'standby OUTPUT should converge WORKSPACE + SHELL');
+      }
+      if (scenario === 'converge') {
+        assert.equal((incoming.get('grp-TEST') || []).length, 2, 'converge TEST should merge SRC + LIB');
+        assert.equal((incoming.get('grp-OUTPUT') || []).length, 2, 'converge OUTPUT should merge SHELL + TEST');
+      }
+      assert.ok(h <= 520, scenario + ': canvas height should stay compact/flat, got ' + h);
+      if (kinds.length >= 4) {
+        assert.ok(w > h * 1.5, scenario + ': expected wide flat topology, got ' + w + 'x' + h);
+      }
+      if (['standby', 'groups', 'dense9', 'seven', 'twelve', 'twelveMulti', 'converge'].includes(scenario)) {
+        await probe.setViewportSize({ width: Math.min(1400, Math.max(760, Math.ceil(w + 40))), height: Math.min(600, Math.max(320, Math.ceil(h + 60))) });
+        await probe.locator('svg.flow-svg').screenshot({ path: join(shotsDir, `flow-${scenario}.png`) });
+      }
+      boxes.forEach((a, i) => {
+        assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.width <= w && a.y + a.height <= h, a.id);
+        if (a.id === 'node-agy') assert.ok(a.y >= 24);
+        for (const b of boxes.slice(i + 1)) {
+          assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x ||
+            a.y + a.height <= b.y || b.y + b.height <= a.y, scenario + ': ' + a.id + '/' + b.id);
+        }
+      });
+      const joins = hubs.filter(b => (incoming.get(b.id) || []).length >= 2).map(b => b.id);
+      console.log(JSON.stringify({ scenario, curves: paths.length, w: Math.round(w), h: Math.round(h),
+        ratio: +(w / h).toFixed(2), cdxLinks: directHubs.length, longArcs: longArcCount, underpass: underpassCount, joins }));
+    } finally {
+      await probe.close();
+    }
+  }
   const page = await browser.newPage({ viewport: { width: 320, height: 800 } });
   const errors = [];
+  for (const asset of ['/app.js', '/styles.css']) {
+    const res = await page.request.get(new URL(asset, url).href);
+    assert.equal(res.status(), 200, asset);
+    assert.equal(res.headers()['cache-control'], 'no-store', asset);
+  }
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 
@@ -124,6 +268,7 @@ try {
   await page.locator('#btn-theme').click();
   await page.locator('#mode-trigger').click();
   await page.getByRole('option', { name: /群组连续模式/ }).click();
+  await page.locator('#foot-status').filter({ hasText: '已切换至群组连续模式' }).waitFor();
   await page.locator('#nav-mode').click();
   await page.locator('#mode-enabled-toggle').check();
   await page.locator('#foot-primary-btn').click();

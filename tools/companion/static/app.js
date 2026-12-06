@@ -128,6 +128,9 @@
     activeStoryboardId: '',
     flowNodes: {},
     prevNodePos: {},
+    prevCurveGeom: {},
+    flowPlansByThread: {},
+    reflowAnimFrame: 0,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -697,14 +700,13 @@
     const old = svg.querySelector('#flow-reticle-group');
     if (old) old.remove();
     svg.querySelectorAll('.focused').forEach((el) => el.classList.remove('focused'));
-    svg.querySelectorAll('.flow-curve.cross-ref.lit').forEach((el) => el.classList.remove('lit'));
+    svg.querySelectorAll('.flow-curve.long-arc.lit').forEach((el) => el.classList.remove('lit'));
     const nd = state.flowNodes[state.focusedNodeId];
     if (!nd) return;
     const targetEl = svg.querySelector(`[data-node-id="${CSS.escape(nd.id)}"]`);
     if (targetEl) targetEl.classList.add('focused');
-    // Light up any cross-branch convergence curves connected to the focused node
-    svg.querySelectorAll('.flow-curve.cross-ref').forEach((el) => {
-      if (el.getAttribute('data-ref-from') === nd.id || el.getAttribute('data-ref-to') === nd.id || el.getAttribute('data-ref-hub') === nd.id) {
+    svg.querySelectorAll('.flow-curve.long-arc').forEach((el) => {
+      if (el.getAttribute('data-to-id') === nd.id || el.getAttribute('data-from-id') === nd.id) {
         el.classList.add('lit');
       }
     });
@@ -735,7 +737,9 @@
       ? state.artifacts.filter((a) => a.thread_id === tid)
       : state.artifacts.slice()
     ).sort((a, b) => (a.updated_at || 0) - (b.updated_at || 0));
-    const items = threadArts.slice(-12);
+    // Match the live artifact cache: twelve multi-node groups must not lose their
+    // siblings before the density guard has even seen them.
+    const items = threadArts.slice(-40);
     const isStandby = items.length === 0;
     const nodes = isStandby
       ? [
@@ -752,7 +756,10 @@
         : (String(nodes.length).padStart(2, '0') + ' NODES');
     }
 
-    // Classic clean staggered Endfield Bezier tree (pure single smooth cubic Beziers, zero awkward detours)
+    // Parabolic Contour + Real Multi-Chain Join Topology:
+    // - Borrowed from d3-flextree: exact X-interval top/bottom contour fitting (no boxy bounding-rect waste).
+    // - Borrowed from elkjs: center-heavy parabolic symmetry (longest chains near axis, shorter wings outside)
+    //   and real solid convergence (Join) edges when a new node genuinely merges results from >=2 chains.
     const groupOrder = [];
     const groupMap = new Map();
     nodes.forEach((nd) => {
@@ -772,82 +779,573 @@
     const plateFor = (kind) => kind === 'file_read' ? plates.read
       : ['file_add', 'file_edit', 'file_del', 'output'].includes(kind) ? plates.heavy : plates.execution;
 
-    const rowGap = 11;
-    const groupGap = 20;
-    const padY = 30;
+    const MAX_DIRECT = 4;
     const grpW = 98;
     const grpH = 28;
-    const MAX_ROWS_PER_COL = 3;
-    const grpStaggerCycle = [0, 38, 18, 56, 28];
-    const itemStaggerCycle = [0, 28, 12];
+    const railGapY = 10;
+    const padY = 32;
+    const chainGapX = 24;
+    const forkGapX = 30;
+    const relayGapX = 26;
+    const joinGapX = 36;
+    const agyX = 20, agyW = 68, agyH = 42;
+    const cdxX = 122, cdxW = 86, cdxH = 50;
 
-    const groupLayouts = [];
-    const childLayoutById = new Map();
-    let cursorY = padY;
+    // Step 1: Build compact local shapes for each group (1 rail for <=3 nodes, max 2 rails for >=4 nodes).
+    const builtGroups = [];
+    const nodeToGroup = new Map();
     let globalIdx = 0;
-    let maxRightX = 680;
 
-    groupOrder.forEach((gname, gIdx) => {
+    groupOrder.forEach((gname, orderIdx) => {
       const children = groupMap.get(gname);
-      const kindBias = gname === 'OUTPUT' ? 60 : (gname === 'SHELL' || gname === 'MCP' ? 32 : 0);
-      const gx = 238 + grpStaggerCycle[gIdx % grpStaggerCycle.length] + Math.round(kindBias * 0.4);
-      const startY = cursorY;
+      const indexed = children.map((nd, i) => ({
+        nd,
+        plate: plateFor(nd.kind),
+        seq: String(globalIdx + i + 1).padStart(2, '0'),
+      }));
+      globalIdx += children.length;
 
-      // Split children into horizontal sub-columns of at most 3 vertical rows (prevents tall vertical walls!)
-      const subCols = [];
-      for (let i = 0; i < children.length; i += MAX_ROWS_PER_COL) {
-        subCols.push(children.slice(i, i + MAX_ROWS_PER_COL));
+      let rails;
+      if (indexed.length <= 3) {
+        rails = [indexed];
+      } else {
+        const reads = indexed.filter((item) => item.nd.kind === 'file_read');
+        const nonReads = indexed.filter((item) => item.nd.kind !== 'file_read');
+        if (reads.length > 0 && nonReads.length > 0) {
+          rails = [nonReads, reads];
+        } else {
+          const split = Math.ceil(indexed.length / 2);
+          rails = [indexed.slice(0, split), indexed.slice(split)];
+        }
       }
 
-      // Compute vertical height of this branch from its tallest sub-column (at most 3 rows!)
-      const subColHeights = subCols.map((col) =>
-        col.reduce((sum, nd) => sum + plateFor(nd.kind).h, 0) + Math.max(0, col.length - 1) * rowGap
-      );
-      const waveY = subCols.length > 1 ? 16 : 0;
-      const branchH = Math.max(grpH, ...subColHeights) + waveY;
+      const railHeights = rails.map((rail) => Math.max(...rail.map((it) => it.plate.h)));
       const childLayouts = [];
-      let colBaseX = gx + grpW + 44 + Math.round(kindBias * 0.35);
+      const railTails = [];
+      let localTop = -grpH / 2;
+      let localBottom = grpH / 2;
+      let localMaxX = grpW;
 
-      subCols.forEach((col, scIdx) => {
-        const colH = subColHeights[scIdx];
-        const staggerY = scIdx % 2 === 1 ? waveY : 0;
-        let cyCursor = startY + Math.round((branchH - waveY - colH) / 2) + staggerY;
-        let colMaxRight = colBaseX + 180;
-        const prevCol = scIdx > 0 ? childLayouts.slice((scIdx - 1) * MAX_ROWS_PER_COL, scIdx * MAX_ROWS_PER_COL) : null;
-
-        col.forEach((nd, rIdx) => {
-          globalIdx += 1;
-          const plate = plateFor(nd.kind);
-          const y = cyCursor;
-          cyCursor += plate.h + rowGap;
-          const ax = colBaseX + itemStaggerCycle[(rIdx + scIdx) % itemStaggerCycle.length];
-          colMaxRight = Math.max(colMaxRight, ax + plate.w);
-          maxRightX = Math.max(maxRightX, ax + plate.w + 40);
-          const parentBox = prevCol ? prevCol[Math.min(rIdx, prevCol.length - 1)] : null;
+      const placeRail = (rail, railCY, firstGapX, waveAmp = 0, waveDir = 1) => {
+        let parent = null;
+        // Subtle vertical wave stagger (e.g. +7 / -6 / +5 px) turns rigid straight bars into graceful micro S-curves
+        // while adding almost zero height to the parabolic envelope.
+        const waveCycle = [0, 1, -0.85, 0.7, -0.6];
+        rail.forEach((item, idx) => {
+          const stepGap = idx === 0 ? firstGapX : (chainGapX + (idx % 2 === 1 ? 8 : 0));
+          const x = parent ? (parent.x + parent.w + stepGap) : (grpW + stepGap);
+          const dy = waveAmp ? Math.round(waveCycle[idx % waveCycle.length] * waveAmp * waveDir) : 0;
+          const cy = railCY + dy;
           const rec = {
-            nd, ...plate, x: ax, y, cy: y + plate.h / 2,
-            seq: String(globalIdx).padStart(2, '0'),
-            parentBox,
+            nd: item.nd,
+            ...item.plate,
+            x,
+            y: cy - item.plate.h / 2,
+            cy,
+            parentBox: parent,
+            seq: item.seq,
+            hasOutputPort: false,
           };
+          if (parent) parent.hasOutputPort = true;
           childLayouts.push(rec);
-          childLayoutById.set(nd.id, rec);
+          localTop = Math.min(localTop, rec.y);
+          localBottom = Math.max(localBottom, rec.y + rec.h);
+          localMaxX = Math.max(localMaxX, rec.x + rec.w);
+          parent = rec;
         });
-        colBaseX = colMaxRight + 48;
-      });
+        if (parent) railTails.push(parent);
+      };
 
-      const endY = startY + branchH;
-      groupLayouts.push({
+      if (rails.length === 1) {
+        // Single-rail groups get a gentle +/-8px staggered rhythm so consecutive nodes flow with micro S-curves.
+        const dir = orderIdx % 2 === 0 ? 1 : -1;
+        placeRail(rails[0], 0, chainGapX + 6, rails[0].length > 1 ? 8 : 0, dir);
+      } else {
+        const totalRailH = railHeights[0] + railGapY + railHeights[1];
+        const r0CY = -totalRailH / 2 + railHeights[0] / 2;
+        const r1CY = totalRailH / 2 - railHeights[1] / 2;
+        // Dual-rail groups stagger their entry X (upper 28px, lower 46px) so the two rails never align like a grid.
+        placeRail(rails[0], r0CY, forkGapX - 2, 5, -1);
+        placeRail(rails[1], r1CY, forkGapX + 16, 5, 1);
+      }
+
+      const localBoxes = [
+        { lx: 0, ly: -grpH / 2, w: grpW, h: grpH },
+        ...childLayouts.map((ch) => ({ lx: ch.x, ly: ch.y, w: ch.w, h: ch.h })),
+      ];
+
+      const gl = {
         id: 'grp-' + gname,
         name: gname,
-        x: gx,
-        cy: (startY + endY) / 2,
+        orderIdx,
+        isFat: rails.length > 1,
+        isOutput: gname === 'OUTPUT',
+        localTop,
+        localBottom,
+        height: localBottom - localTop,
+        width: localMaxX,
+        localBoxes,
         children: childLayouts,
-      });
-      cursorY = endY + groupGap;
+        railTails,
+        x: 0,
+        cy: 0,
+        incomingSources: [], // Empty => direct from CODEX; [src] => relay; [s1, s2, ...] => real multi-chain join!
+        refGroupNames: new Set(),
+      };
+      children.forEach((nd) => nodeToGroup.set(nd.id, gname));
+      builtGroups.push(gl);
     });
 
-    const totalH = Math.max(224, cursorY - groupGap + padY);
-    const totalW = Math.max(760, maxRightX);
+    // Identify real multi-chain merge groups: groups whose nodes genuinely reference artifacts from >=2 distinct upstream groups.
+    const groupByName = new Map(builtGroups.map((g) => [g.name, g]));
+    builtGroups.forEach((gl) => {
+      gl.children.forEach((ch) => {
+        (ch.nd.refs || []).forEach((refId) => {
+          const srcGroup = nodeToGroup.get(refId);
+          if (srcGroup && srcGroup !== gl.name && groupByName.has(srcGroup)) {
+            gl.refGroupNames.add(srcGroup);
+          }
+        });
+      });
+      gl.isMerge = gl.refGroupNames.size >= 2;
+    });
+
+    // Step 2: Sticky per-thread plan (write-once placement memory for layout stability) + Parabolic placement order.
+    const planKey = isStandby ? '' : (tid || '__global__');
+    if (planKey && !state.flowPlansByThread[planKey]) {
+      state.flowPlansByThread[planKey] = {};
+    }
+    const threadPlan = planKey ? state.flowPlansByThread[planKey] : null;
+
+    // Locked groups restore first (in their original lock order) so they never jump or flip modes;
+    // brand-new groups enter the 4-tier funnel afterwards (longest/heaviest forks first, real merges last).
+    const lockedGroups = threadPlan
+      ? builtGroups.filter((g) => Boolean(threadPlan[g.name])).sort((a, b) => threadPlan[a.name].seq - threadPlan[b.name].seq)
+      : [];
+    const freshGroups = threadPlan
+      ? builtGroups.filter((g) => !threadPlan[g.name])
+      : builtGroups.slice();
+
+    const freshForks = freshGroups.filter((g) => !g.isMerge).sort((a, b) => {
+      if (a.isOutput !== b.isOutput) return a.isOutput ? 1 : -1;
+      return b.width - a.width || b.children.length - a.children.length || a.orderIdx - b.orderIdx;
+    });
+    const freshMerges = freshGroups.filter((g) => g.isMerge).sort((a, b) => a.orderIdx - b.orderIdx);
+    const placementQueue = [...lockedGroups, ...freshForks, ...freshMerges];
+
+    // Step 3: Exact 2D contour & asymmetric cubic Bezier crossing-budget helpers.
+    const ORIGIN_Y = 600;
+    const placedBoxes = [
+      { x: agyX, y: ORIGIN_Y - agyH / 2, w: agyW, h: agyH },
+      { x: cdxX, y: ORIGIN_Y - cdxH / 2, w: cdxW, h: cdxH },
+    ];
+    const placedCurves = [
+      { x1: agyX + agyW, y1: ORIGIN_Y, c1x: (agyX + agyW + cdxX) / 2, c2x: (agyX + agyW + cdxX) / 2, x2: cdxX, y2: ORIGIN_Y, isLongArc: false },
+    ];
+    const placedGroups = [];
+    const placedByName = new Map();
+    let directCount = 0;
+
+    const makeCurve = (x1, y1, x2, y2, bias = [0.5, 0.5], isLongArc = false) => {
+      const dx = x2 - x1;
+      return { x1, y1, c1x: x1 + dx * bias[0], c2x: x1 + dx * bias[1], x2, y2, bias, isLongArc };
+    };
+
+    const curveYAt = (c, x) => {
+      let lo = 0, hi = 1;
+      for (let i = 0; i < 32; i++) {
+        const t = (lo + hi) / 2, u = 1 - t;
+        const cx = u * u * u * c.x1 + 3 * u * u * t * c.c1x + 3 * u * t * t * c.c2x + t * t * t * c.x2;
+        if (cx < x) lo = t; else hi = t;
+      }
+      const t = (lo + hi) / 2;
+      return c.y1 + (c.y2 - c.y1) * t * t * (3 - 2 * t);
+    };
+
+    const curveBoxOverlapLen = (c, b, padY = 2) => {
+      if (c.x1 >= c.x2) return Infinity;
+      const left = Math.max(c.x1, b.x);
+      const right = Math.min(c.x2, b.x + b.w);
+      if (left >= right) return 0;
+      const ya = curveYAt(c, left);
+      const yz = curveYAt(c, right);
+      if (Math.max(ya, yz) <= b.y - padY || Math.min(ya, yz) >= b.y + b.h + padY) return 0;
+      return right - left;
+    };
+
+    const boxesOverlap = (a, b, mx = 10, my = 12) => !(
+      a.x + a.w + mx <= b.x || b.x + b.w + mx <= a.x ||
+      a.y + a.h + my <= b.y || b.y + b.h + my <= a.y
+    );
+
+    const contourSnapYs = (gl, ax, my = 12) => {
+      let topLimit = Infinity;
+      let bottomLimit = -Infinity;
+      let hasOverlapX = false;
+      for (const lb of gl.localBoxes) {
+        const x1 = ax + lb.lx - 10;
+        const x2 = ax + lb.lx + lb.w + 10;
+        for (const pb of placedBoxes) {
+          if (x2 <= pb.x || pb.x + pb.w <= x1) continue;
+          hasOverlapX = true;
+          topLimit = Math.min(topLimit, pb.y - my - (lb.ly + lb.h));
+          bottomLimit = Math.max(bottomLimit, pb.y + pb.h + my - lb.ly);
+        }
+      }
+      return hasOverlapX ? [topLimit, bottomLimit] : [ORIGIN_Y];
+    };
+
+    // Evaluate an anchor with crossing budget:
+    // - Regular curves & merges: strictly 0 crossings.
+    // - Long-arc overpass: 0 crossings preferred, or controlled underpass (<= 1 box, <= 260px covered).
+    const evalAnchor = (gl, ax, ay, sources, opts = {}) => {
+      const { portOffset = 0, bias = [0.5, 0.5], isLongArc = false, maxUnderpass = 0 } = opts;
+      const srcPoints = sources.length
+        ? sources.map((s) => ({ x: s.x + s.w, y: s.cy }))
+        : [{ x: cdxX + cdxW, y: ORIGIN_Y + portOffset }];
+      if (srcPoints.some((p) => p.x >= ax - 8)) return null;
+
+      const candBoxes = gl.localBoxes.map((lb) => ({ x: ax + lb.lx, y: ay + lb.ly, w: lb.w, h: lb.h }));
+      const incomingCurves = srcPoints.map((p) => makeCurve(p.x, p.y, ax, ay, bias, isLongArc));
+      const internalCurves = [];
+      gl.children.forEach((ch) => {
+        const sx = ch.parentBox ? (ax + ch.parentBox.x + ch.parentBox.w) : (ax + grpW);
+        const sy = ch.parentBox ? (ay + ch.parentBox.cy) : ay;
+        internalCurves.push(makeCurve(sx, sy, ax + ch.x, ay + ch.cy, [0.5, 0.5], false));
+      });
+
+      // Boxes must never overlap each other, and existing non-long-arc curves must not be crossed by new boxes.
+      for (const cb of candBoxes) {
+        for (const pb of placedBoxes) {
+          if (boxesOverlap(cb, pb)) return null;
+        }
+        for (const pc of placedCurves) {
+          if (!pc.isLongArc && curveBoxOverlapLen(pc, cb, 2) > 0) return null;
+        }
+      }
+      // Internal curves inside a group must never cross any existing box.
+      for (const ic of internalCurves) {
+        for (const pb of placedBoxes) {
+          if (curveBoxOverlapLen(ic, pb, 2) > 0) return null;
+        }
+      }
+      // Check incoming curves against crossing budget.
+      let crossedCount = 0;
+      let coveredLen = 0;
+      for (const nc of incomingCurves) {
+        for (const pb of placedBoxes) {
+          const ov = curveBoxOverlapLen(nc, pb, 2);
+          if (ov > 0) {
+            crossedCount++;
+            coveredLen += ov;
+          }
+        }
+      }
+      if (crossedCount > maxUnderpass || (crossedCount > 0 && coveredLen > 280)) return null;
+      return { candBoxes, newCurves: [...incomingCurves, ...internalCurves], crossedCount, coveredLen };
+    };
+
+    const envBounds = (extraBoxes = []) => {
+      let minY = Infinity, maxY = -Infinity, maxX = 0;
+      const scan = (b) => {
+        if (b.y < minY) minY = b.y;
+        if (b.y + b.h > maxY) maxY = b.y + b.h;
+        if (b.x + b.w > maxX) maxX = b.x + b.w;
+      };
+      placedBoxes.forEach(scan);
+      extraBoxes.forEach(scan);
+      return { minY, maxY, h: maxY - minY, maxX };
+    };
+
+    const cdxOutX = cdxX + cdxW;
+    const COMFORT_H = 260;
+    const TARGET_MAX_H = 320;
+    const totalForkCount = builtGroups.filter((g) => !g.isMerge).length;
+    const DESIRED_DIRECT = Math.min(MAX_DIRECT, totalForkCount);
+    const LONG_ARC_BIASES = [[0.10, 0.30], [0.16, 0.42], [0.24, 0.56], [0.5, 0.5]];
+
+    placementQueue.forEach((gl) => {
+      const curEnv = envBounds();
+      let chosen = null;
+
+      // Sticky restore: if this group already has a locked plan in this thread, preserve its mode/sources/Y!
+      // If an upstream group grew wider and encroaches on it, only slide right cleanly without changing its scheme.
+      const saved = threadPlan ? threadPlan[gl.name] : null;
+      if (saved) {
+        const restoredSources = (saved.sourceGroups || [])
+          .map((gName) => placedByName.get(gName))
+          .filter(Boolean)
+          .map((pg) => pg.railTails.reduce((best, t) => (!best || (t.x + t.w) > (best.x + best.w) ? t : best), null))
+          .filter(Boolean);
+        if (restoredSources.length === (saved.sourceGroups || []).length) {
+          let ax = saved.x;
+          const ay = saved.cy;
+          const minSrcX = restoredSources.length
+            ? Math.max(...restoredSources.map((s) => s.x + s.w)) + (saved.mode === 'merge' ? joinGapX : relayGapX)
+            : cdxOutX + 26;
+          if (ax < minSrcX) ax = Math.round(minSrcX);
+          const opts = {
+            portOffset: saved.portOffset || 0,
+            bias: saved.bezierBias || [0.5, 0.5],
+            isLongArc: saved.mode === 'long-arc',
+            maxUnderpass: saved.mode === 'long-arc' ? 2 : 0,
+          };
+          // Only slide horizontally if needed to avoid box collision when an upstream group expanded.
+          for (let tries = 0; tries < 24; tries++) {
+            const candBoxes = gl.localBoxes.map((lb) => ({ x: ax + lb.lx, y: ay + lb.ly, w: lb.w, h: lb.h }));
+            const collides = candBoxes.some((cb) => placedBoxes.some((pb) => boxesOverlap(cb, pb)));
+            if (!collides) {
+              const srcPoints = restoredSources.length
+                ? restoredSources.map((s) => ({ x: s.x + s.w, y: s.cy }))
+                : [{ x: cdxOutX, y: ORIGIN_Y + opts.portOffset }];
+              const incomingCurves = srcPoints.map((p) => makeCurve(p.x, p.y, ax, ay, opts.bias, opts.isLongArc));
+              const internalCurves = gl.children.map((ch) => {
+                const sx = ch.parentBox ? (ax + ch.parentBox.x + ch.parentBox.w) : (ax + grpW);
+                const sy = ch.parentBox ? (ay + ch.parentBox.cy) : ay;
+                return makeCurve(sx, sy, ax + ch.x, ay + ch.cy, [0.5, 0.5], false);
+              });
+              chosen = {
+                ax, ay, sources: restoredSources, mode: saved.mode,
+                portOffset: opts.portOffset, bias: opts.bias, isLongArc: opts.isLongArc,
+                candBoxes, newCurves: [...incomingCurves, ...internalCurves],
+              };
+              saved.x = ax; // Persist the gentle horizontal slide
+              break;
+            }
+            ax += 28;
+          }
+        }
+      }
+
+      if (!chosen) {
+        const candidates = [];
+        const seenKeys = new Set();
+        const pushCand = (ax, ay, sources, mode, opts = {}) => {
+          const rx = Math.round(ax), ry = Math.round(ay);
+          const bias = opts.bias || [0.5, 0.5];
+          const portOffset = opts.portOffset || 0;
+          const skey = sources.length ? sources.map((s) => s.nd.id).join(',') : `cdx:${portOffset}`;
+          const key = `${mode}:${rx}:${ry}:${skey}:${bias[0]}:${bias[1]}`;
+          if (seenKeys.has(key)) return;
+          seenKeys.add(key);
+          candidates.push({ ax: rx, ay: ry, sources, mode, portOffset, bias, isLongArc: mode === 'long-arc', maxUnderpass: opts.maxUnderpass || 0 });
+        };
+
+        // Tier 0: Real multi-chain convergence (Join) — connect >=2 upstream chains with solid curves.
+        if (gl.isMerge) {
+          const refGroups = [...gl.refGroupNames].map((name) => placedByName.get(name)).filter(Boolean);
+          const rawSources = refGroups
+            .map((pg) => pg.railTails.reduce((best, t) => (!best || (t.x + t.w) > (best.x + best.w) ? t : best), null))
+            .filter(Boolean)
+            .sort((a, b) => (b.x + b.w) - (a.x + a.w))
+            .slice(0, 3);
+          const sourceSets = [];
+          if (rawSources.length >= 2) sourceSets.push(rawSources);
+          if (rawSources.length === 3) {
+            sourceSets.push([rawSources[0], rawSources[1]], [rawSources[0], rawSources[2]], [rawSources[1], rawSources[2]]);
+          }
+          sourceSets.forEach((srcs) => {
+            const maxSrcX = Math.max(...srcs.map((s) => s.x + s.w));
+            const avgY = srcs.reduce((sum, s) => sum + s.cy, 0) / srcs.length;
+            for (const gap of [joinGapX, joinGapX + 18, joinGapX + 36]) {
+              const ax = maxSrcX + gap;
+              pushCand(ax, avgY, srcs, 'merge');
+              srcs.forEach((s) => {
+                pushCand(ax, s.cy, srcs, 'merge');
+                pushCand(ax, s.cy - 28, srcs, 'merge');
+                pushCand(ax, s.cy + 28, srcs, 'merge');
+              });
+              contourSnapYs(gl, ax).forEach((sy) => pushCand(ax, sy, srcs, 'merge'));
+              pushCand(ax, curEnv.minY - 12 - gl.localBottom, srcs, 'merge');
+              pushCand(ax, curEnv.maxY + 12 - gl.localTop, srcs, 'merge');
+            }
+          });
+        }
+
+        // Tier 1: Near-field direct-from-CODEX parabolic anchors (curved parabolic nose).
+        if (!gl.isMerge && directCount < MAX_DIRECT) {
+          const xSlots = directCount === 0
+            ? [276]
+            : (directCount === 1 ? [254, 266] : (gl.isFat ? [262, 286] : [234, 246]));
+          for (const xs of xSlots) {
+            pushCand(xs, ORIGIN_Y, [], 'direct');
+            contourSnapYs(gl, xs).forEach((sy) => pushCand(xs, sy, [], 'direct'));
+            placedBoxes.forEach((b) => {
+              if (b.x + b.w >= 220) {
+                pushCand(xs, b.y - 12 - gl.localBottom, [], 'direct');
+                pushCand(xs, b.y + b.h + 12 - gl.localTop, [], 'direct');
+              }
+            });
+          }
+        }
+
+        // Tier 2 & 3: Outer-Rim Single-Segment Long-Arc Overpass from CODEX's single central hub.
+        // Only for compact/short overflow groups, strictly flying along the top/bottom outer rim
+        // (never squeezing through narrow inner gaps between central chains!).
+        if (!gl.isMerge && !gl.isFat && gl.children.length <= 2 && directCount >= 3) {
+          const outerPockets = [];
+          const topChain = placedGroups.reduce((a, b) => (!a || b.cy < a.cy ? b : a), null);
+          const botChain = placedGroups.reduce((a, b) => (!a || b.cy > a.cy ? b : a), null);
+          [topChain, botChain].forEach((edgeGrp, idx) => {
+            if (!edgeGrp) return;
+            const tail = edgeGrp.railTails.reduce((a, b) => (!a || (b.x + b.w) > (a.x + a.w) ? b : a), null);
+            if (!tail) return;
+            const px = tail.x + tail.w + 46;
+            const dir = idx === 0 ? -1 : 1; // top rim goes upward, bottom rim goes downward
+            outerPockets.push(
+              { x: px, y: tail.cy + dir * 16 },
+              { x: px, y: tail.cy + dir * 28 },
+              { x: px, y: (idx === 0 ? curEnv.minY - 8 - gl.localTop : curEnv.maxY + 8 - gl.localBottom) },
+            );
+          });
+          outerPockets.forEach((pk) => {
+            LONG_ARC_BIASES.forEach((bias) => {
+              pushCand(pk.x, pk.y, [], 'long-arc', { portOffset: 0, bias, maxUnderpass: 1 });
+            });
+          });
+        }
+
+        // Tier 4: Minimal Relay fallback (only chosen when near-field is full and long-arc cannot fit cleanly).
+        placedGroups.forEach((pg) => {
+          pg.railTails.forEach((tail) => {
+            const tx = tail.x + tail.w;
+            const xList = [tx + relayGapX + 4, tx + relayGapX + 16];
+            if (gl.isFat && curEnv.maxX > tx) xList.push(curEnv.maxX + relayGapX + 4);
+            for (const rx of xList) {
+              pushCand(rx, tail.cy - 12, [tail], 'relay');
+              pushCand(rx, tail.cy + 12, [tail], 'relay');
+              pushCand(rx, tail.cy, [tail], 'relay');
+              pushCand(rx, pg.cy, [tail], 'relay');
+              contourSnapYs(gl, rx).forEach((sy) => pushCand(rx, sy, [tail], 'relay'));
+            }
+          });
+        });
+
+        for (const cand of candidates) {
+          const res = evalAnchor(gl, cand.ax, cand.ay, cand.sources, cand);
+          if (!res) continue;
+
+          const nextEnv = envBounds(res.candBoxes);
+          const wGrowth = Math.max(0, nextEnv.maxX - curEnv.maxX);
+          const srcPoints = cand.sources.length
+            ? cand.sources.map((s) => ({ x: s.x + s.w, y: s.cy }))
+            : [{ x: cdxOutX, y: ORIGIN_Y + cand.portOffset }];
+          const avgDx = srcPoints.reduce((s, p) => s + (cand.ax - p.x), 0) / srcPoints.length;
+          const avgDy = srcPoints.reduce((s, p) => s + Math.abs(cand.ay - p.y), 0) / srcPoints.length;
+          const distFromAxis = Math.abs(cand.ay - ORIGIN_Y);
+
+          let score = 0;
+          const comfortGrowth = Math.max(0, Math.min(nextEnv.h, COMFORT_H) - curEnv.h);
+          const excessGrowth = Math.max(0, nextEnv.h - Math.max(curEnv.h, COMFORT_H));
+          score += comfortGrowth * 0.9 + excessGrowth * 5.8;
+          if (nextEnv.h > TARGET_MAX_H) score += (nextEnv.h - TARGET_MAX_H) * 10.0;
+          score += wGrowth * 0.52;
+          score += avgDy * 0.45;
+          score += distFromAxis * 0.32;
+
+          if (cand.mode === 'merge') {
+            score -= 600 * cand.sources.length;
+            score += Math.max(0, avgDx - 56) * 0.15;
+          } else if (cand.mode === 'direct') {
+            score += Math.max(0, avgDx - 56) * 0.9;
+            if (directCount < DESIRED_DIRECT && !(gl.isOutput && totalForkCount >= 4)) score -= 72;
+            if (directCount >= 2 && !gl.isFat && cand.ax <= 246) score -= 14;
+          } else if (cand.mode === 'long-arc') {
+            // Prefer true-parent long-arc overpass over fake relay when near-field is saturated!
+            score -= 48;
+            if (wGrowth === 0) score -= 28;
+            score += Math.max(0, avgDx - 480) * 0.08;
+            // Zero-crossing long-arc beats underpass; controlled 1-box underpass still beats fake relay if coverage is light.
+            if (res.crossedCount > 0) score += 32 + res.coveredLen * 0.18;
+          } else {
+            // Minimal relay fallback: gentle micro S-curve stagger.
+            score += Math.max(0, avgDx - 56) * 0.9;
+            if (avgDy >= 8 && avgDy <= 22) score -= 22;
+            else if (avgDy <= 1) score += 8;
+            if (wGrowth === 0) score -= 20;
+            score += distFromAxis * 0.25;
+            if (gl.isOutput && builtGroups.length >= 4) score -= 75 + cand.ax * 0.04;
+          }
+
+          if (!chosen || score < chosen.score) {
+            chosen = { ...cand, ...res, score };
+          }
+        }
+
+        // Guaranteed safe fallback at the right end of the widest chain.
+        if (!chosen) {
+          const lastTail = placedGroups.flatMap((pg) => pg.railTails)
+            .reduce((a, b) => (!a || (b.x + b.w) > (a.x + a.w) ? b : a), null);
+          const fallbackX = lastTail ? Math.round(lastTail.x + lastTail.w + relayGapX) : 238;
+          const fallbackY = lastTail ? Math.round(lastTail.cy) : Math.round(curEnv.maxY + 14 - gl.localTop);
+          const fallbackSrc = lastTail ? [lastTail] : [];
+          const candBoxes = gl.localBoxes.map((lb) => ({ x: fallbackX + lb.lx, y: fallbackY + lb.ly, w: lb.w, h: lb.h }));
+          const srcPt = lastTail ? { x: lastTail.x + lastTail.w, y: lastTail.cy } : { x: cdxOutX, y: ORIGIN_Y };
+          const newCurves = [makeCurve(srcPt.x, srcPt.y, fallbackX, fallbackY, [0.5, 0.5], false)];
+          gl.children.forEach((ch) => {
+            const sx = ch.parentBox ? (fallbackX + ch.parentBox.x + ch.parentBox.w) : (fallbackX + grpW);
+            const sy = ch.parentBox ? (fallbackY + ch.parentBox.cy) : fallbackY;
+            newCurves.push(makeCurve(sx, sy, fallbackX + ch.x, fallbackY + ch.cy, [0.5, 0.5], false));
+          });
+          chosen = {
+            ax: fallbackX, ay: fallbackY, sources: fallbackSrc, mode: lastTail ? 'relay' : 'direct',
+            portOffset: 0, bias: [0.5, 0.5], isLongArc: false, candBoxes, newCurves,
+          };
+        }
+
+        // Write-once lock into per-thread plan so future additions never rewrite this group's scheme!
+        if (threadPlan) {
+          threadPlan[gl.name] = {
+            seq: Object.keys(threadPlan).length,
+            mode: chosen.mode,
+            x: chosen.ax,
+            cy: chosen.ay,
+            sourceGroups: chosen.sources.map((s) => nodeToGroup.get(s.nd.id)).filter(Boolean),
+            portOffset: chosen.portOffset || 0,
+            bezierBias: chosen.bias || [0.5, 0.5],
+          };
+        }
+      }
+
+      gl.x = chosen.ax;
+      gl.cy = chosen.ay;
+      gl.mode = chosen.mode;
+      gl.portOffset = chosen.portOffset || 0;
+      gl.bezierBias = chosen.bias || [0.5, 0.5];
+      gl.isLongArc = Boolean(chosen.isLongArc);
+      gl.incomingSources = chosen.sources;
+      if (gl.incomingSources.length) {
+        gl.incomingSources.forEach((s) => { s.hasOutputPort = true; });
+      } else {
+        if (gl.mode === 'direct') directCount++;
+      }
+      gl.children.forEach((ch) => {
+        ch.x += gl.x;
+        ch.y += gl.cy;
+        ch.cy += gl.cy;
+      });
+      placedBoxes.push(...chosen.candBoxes);
+      placedCurves.push(...chosen.newCurves);
+      placedGroups.push(gl);
+      placedByName.set(gl.name, gl);
+    });
+
+    // Step 4: Normalize vertical coordinates so top margin equals padY, preserving all exact relative geometry.
+    const finalEnv = envBounds();
+    const shiftY = padY - finalEnv.minY;
+    const groupLayouts = placedGroups.slice().sort((a, b) => a.orderIdx - b.orderIdx);
+    groupLayouts.forEach((gl) => {
+      gl.cy += shiftY;
+      gl.children.forEach((ch) => {
+        ch.y += shiftY;
+        ch.cy += shiftY;
+      });
+    });
+
+    const cdxCY = ORIGIN_Y + shiftY;
+    const agyCY = cdxCY;
+    const totalH = Math.max(180, Math.ceil(finalEnv.h + padY * 2));
+    const totalW = Math.max(760, Math.ceil(finalEnv.maxX + 40));
     const midY = Math.round(totalH / 2);
     state.worldW = totalW;
     state.worldH = totalH;
@@ -872,36 +1370,65 @@
     svg.appendChild(wm);
 
     // Col 1 & 2: AGY -> CODEX Spine
-    const agyX = 20, agyW = 68, agyH = 42, agyCY = midY, agyY = midY - agyH / 2;
-    const cdxX = 122, cdxW = 86, cdxH = 50, cdxY = midY - cdxH / 2;
+    const agyY = agyCY - agyH / 2;
+    const cdxY = cdxCY - cdxH / 2;
 
     state.flowNodes['node-agy'] = { id: 'node-agy', kind: 'agy', x: agyX, y: agyY, w: agyW, h: agyH, label: 'AGY HOST', detail: cur ? (cur.last_prompt || cur.title) : 'Antigravity 主控' };
     state.flowNodes['node-cdx'] = { id: 'node-cdx', kind: 'cdx', x: cdxX, y: cdxY, w: cdxW, h: cdxH, label: 'CODEX ENGINE', detail: cur ? `${cur.profile_name} · ${cur.sandbox}` : '无头协作引擎' };
 
-    // Pure iconic single cubic Bezier curves: AGY -> CODEX -> Group -> Sub-Column 0 -> Sub-Column 1...
+    // Pure iconic single cubic Bezier curves (supporting asymmetric long-arc overpass & synchronized reflow interpolation)
+    const nextCurveGeom = {};
+    const addCurveEl = (edgeKey, x1, y1, c1x, c1y, c2x, c2y, x2, y2, cls, extraAttrs = {}) => {
+      nextCurveGeom[edgeKey] = [x1, y1, c1x, c1y, c2x, c2y, x2, y2];
+      const pEl = svgEl('path', {
+        d: `M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}`,
+        class: cls,
+        'data-edge-key': edgeKey,
+        ...extraAttrs,
+      });
+      svg.appendChild(pEl);
+      return pEl;
+    };
+
     const c1s = agyX + agyW, c1e = cdxX, c1m = (c1s + c1e) / 2;
-    svg.appendChild(svgEl('path', {
-      d: `M ${c1s} ${midY} C ${c1m} ${midY}, ${c1m} ${midY}, ${c1e} ${midY}`,
-      class: 'flow-curve' + (shellState === 'running' ? ' active' : (cur ? ' done' : ' standby')),
-    }));
+    addCurveEl(
+      'node-agy->node-cdx',
+      c1s, agyCY, c1m, agyCY, c1m, cdxCY, c1e, cdxCY,
+      'flow-curve' + (shellState === 'running' ? ' active' : (cur ? ' done' : ' standby')),
+      { 'data-from-id': 'node-agy', 'data-to-id': 'node-cdx' },
+    );
 
     const c2s = cdxX + cdxW;
     groupLayouts.forEach((gl) => {
       const hasActive = gl.children.some((c) => c.nd.status === 'active');
-      const c2e = gl.x, c2m = (c2s + c2e) / 2;
-      svg.appendChild(svgEl('path', {
-        d: `M ${c2s} ${midY} C ${c2m} ${midY}, ${c2m} ${gl.cy}, ${c2e} ${gl.cy}`,
-        class: 'flow-curve' + (isStandby ? ' standby' : (hasActive ? ' active' : ' done')),
-      }));
+      const incoming = gl.incomingSources.length
+        ? gl.incomingSources.map((s) => ({ x: s.x + s.w, y: s.cy, fromId: s.nd.id }))
+        : [{ x: c2s, y: cdxCY + (gl.portOffset || 0), fromId: 'node-cdx' }];
+      const [b1, b2] = gl.bezierBias || [0.5, 0.5];
+      incoming.forEach((src) => {
+        const c2e = gl.x;
+        const dx = c2e - src.x;
+        const c1x = +(src.x + dx * b1).toFixed(2);
+        const c2x = +(src.x + dx * b2).toFixed(2);
+        addCurveEl(
+          `${src.fromId}->${gl.id}`,
+          src.x, src.y, c1x, src.y, c2x, gl.cy, c2e, gl.cy,
+          'flow-curve' + (isStandby ? ' standby' : (hasActive ? ' active' : ' done')) + (gl.isLongArc ? ' long-arc' : ''),
+          { 'data-from-id': src.fromId, 'data-to-id': gl.id, ...(gl.isLongArc ? { 'data-long-arc': '1' } : {}) },
+        );
+      });
       gl.children.forEach((ch) => {
         const sx = ch.parentBox ? (ch.parentBox.x + ch.parentBox.w) : (gl.x + grpW);
         const sy = ch.parentBox ? ch.parentBox.cy : gl.cy;
+        const fromId = ch.parentBox ? ch.parentBox.nd.id : gl.id;
         const c3e = ch.x, c3m = (sx + c3e) / 2;
         const born = !isStandby && state.tracesBootstrapped && !state.seenArtifactIds.has(ch.nd.id);
-        svg.appendChild(svgEl('path', {
-          d: `M ${sx} ${sy} C ${c3m} ${sy}, ${c3m} ${ch.cy}, ${c3e} ${ch.cy}`,
-          class: 'flow-curve' + (isStandby ? ' standby' : (ch.nd.status === 'active' ? ' active' : ' done')) + (born ? ' arwes-draw' : ''),
-        }));
+        addCurveEl(
+          `${fromId}->${ch.nd.id}`,
+          sx, sy, c3m, sy, c3m, ch.cy, c3e, ch.cy,
+          'flow-curve' + (isStandby ? ' standby' : (ch.nd.status === 'active' ? ' active' : ' done')) + (born ? ' arwes-draw' : ''),
+          { 'data-from-id': fromId, 'data-to-id': ch.nd.id },
+        );
       });
     });
 
@@ -930,8 +1457,8 @@
     const pCls = shellState === 'running' ? ' active' : (cur ? ' done' : '');
     cdxG.append(
       cdxT, cdxS,
-      svgEl('polygon', { points: diamondPts(cdxX, midY, 3.2), class: 'flow-diamond-port' + pCls }),
-      svgEl('polygon', { points: diamondPts(c2s, midY, 3.2), class: 'flow-diamond-port' + pCls })
+      svgEl('polygon', { points: diamondPts(cdxX, cdxCY, 3.2), class: 'flow-diamond-port' + pCls }),
+      svgEl('polygon', { points: diamondPts(c2s, cdxCY, 3.2), class: 'flow-diamond-port' + pCls }),
     );
     cdxG.addEventListener('click', () => { state.camAuto = false; syncCamButtons(); cameraFocusNode('node-cdx'); });
     svg.appendChild(cdxG);
@@ -994,6 +1521,12 @@
           class: 'flow-diamond-port' + (isStandby ? '' : (nd.status === 'active' ? ' active' : ' done')),
         }));
 
+        if (ch.hasOutputPort) {
+          face.appendChild(svgEl('polygon', {
+            points: diamondPts(ax + w, ch.cy, 3.2),
+            class: 'flow-diamond-port' + (nd.status === 'active' ? ' active' : ' done'),
+          }));
+        }
         const tm = tagMap[nd.kind] || { txt: 'NODE', cls: '' };
         const tCls = isStandby ? '' : tm.cls;
         const tagY = singleLine ? ch.cy - 6 : ch.y + 5;
@@ -1035,8 +1568,15 @@
 
     wrap.appendChild(svg);
 
-    // Keynote Magic Move smooth reflow for existing nodes whose optimal station changed
-    const movedNodes = [];
+    // Synchronized Node + Curve Reflow Animation (FLIP + per-frame cubic Bezier interpolation)
+    // so both plates and connecting fibers glide together continuously on any reflow or horizontal shift.
+    if (state.reflowAnimFrame) {
+      cancelAnimationFrame(state.reflowAnimFrame);
+      state.reflowAnimFrame = 0;
+    }
+
+    const animNodes = [];
+    const animCurves = [];
     if (!isStandby && state.tracesBootstrapped) {
       svg.querySelectorAll('g.flow-node:not(.node-spawn)').forEach((g) => {
         const poly = g.querySelector('[data-node-id]');
@@ -1047,25 +1587,75 @@
         if (prev && next) {
           const dx = prev.x - next.x;
           const dy = prev.y - next.y;
-          if (Math.hypot(dx, dy) > 6) {
+          if (Math.hypot(dx, dy) > 1.5) {
             g.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
-            movedNodes.push(g);
+            animNodes.push({ el: g, nid, dx, dy, nextX: next.x, nextY: next.y });
+          }
+        }
+      });
+      svg.querySelectorAll('path.flow-curve:not(.arwes-draw)').forEach((pEl) => {
+        const key = pEl.getAttribute('data-edge-key');
+        const prevG = key ? state.prevCurveGeom[key] : null;
+        const nextG = key ? nextCurveGeom[key] : null;
+        if (prevG && nextG) {
+          const maxDelta = Math.max(...prevG.map((v, i) => Math.abs(v - nextG[i])));
+          if (maxDelta > 1.5) {
+            pEl.setAttribute('d', `M ${prevG[0]} ${prevG[1]} C ${prevG[2]} ${prevG[3]}, ${prevG[4]} ${prevG[5]}, ${prevG[6]} ${prevG[7]}`);
+            animCurves.push({ el: pEl, key, from: prevG, to: nextG });
           }
         }
       });
     }
+
     const nextPosSnapshot = {};
     Object.values(state.flowNodes).forEach((n) => { nextPosSnapshot[n.id] = { x: n.x, y: n.y }; });
     state.prevNodePos = nextPosSnapshot;
+    state.prevCurveGeom = nextCurveGeom;
 
-    // Position virtual camera cleanly & trigger Magic Move glide
+    const runSyncReflow = () => {
+      if (!animNodes.length && !animCurves.length) return;
+      const duration = 380;
+      const t0 = performance.now();
+      const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+      const tick = (now) => {
+        const raw = Math.min(1, (now - t0) / duration);
+        const k = easeOutCubic(raw);
+        const inv = 1 - k;
+        for (const item of animNodes) {
+          if (raw >= 1) {
+            item.el.style.transform = '';
+            state.prevNodePos[item.nid] = { x: item.nextX, y: item.nextY };
+          } else {
+            const cx = item.dx * inv;
+            const cy = item.dy * inv;
+            item.el.style.transform = `translate(${cx.toFixed(2)}px, ${cy.toFixed(2)}px)`;
+            // Continuously record live visual coordinates so rapid mid-flight updates never snap back!
+            state.prevNodePos[item.nid] = { x: item.nextX + cx, y: item.nextY + cy };
+          }
+        }
+        for (const item of animCurves) {
+          if (raw >= 1) {
+            const g = item.to;
+            item.el.setAttribute('d', `M ${g[0]} ${g[1]} C ${g[2]} ${g[3]}, ${g[4]} ${g[5]}, ${g[6]} ${g[7]}`);
+            state.prevCurveGeom[item.key] = g;
+          } else {
+            const g = item.from.map((v, i) => +(v + (item.to[i] - v) * k).toFixed(2));
+            item.el.setAttribute('d', `M ${g[0]} ${g[1]} C ${g[2]} ${g[3]}, ${g[4]} ${g[5]}, ${g[6]} ${g[7]}`);
+            state.prevCurveGeom[item.key] = g;
+          }
+        }
+        if (raw < 1) {
+          state.reflowAnimFrame = requestAnimationFrame(tick);
+        } else {
+          state.reflowAnimFrame = 0;
+        }
+      };
+      state.reflowAnimFrame = requestAnimationFrame(tick);
+    };
+
+    // Position virtual camera cleanly & trigger synchronized reflow glide
     requestAnimationFrame(() => {
-      if (movedNodes.length) {
-        movedNodes.forEach((g) => {
-          g.classList.add('magic-move');
-          g.style.transform = 'translate(0px, 0px)';
-        });
-      }
+      runSyncReflow();
       if (isStandby || (!state.camAuto && !state.focusedNodeId)) {
         cameraFit();
       } else if (state.camAuto && latestNodeId && shellState === 'running') {

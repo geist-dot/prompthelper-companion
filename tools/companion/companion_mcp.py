@@ -5,9 +5,11 @@ from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
+import tomllib
 from typing import Any
 
 COMPANION_DIR = Path(__file__).resolve().parent
@@ -164,6 +166,11 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "codex_list_capabilities",
+        "description": "Read a sanitized inventory of local Codex capabilities (~/.codex): enabled/disabled plugins, cached inactive plugins, configured MCP servers (secrets/env stripped), installed skills, and which active plugins/MCPs require danger-full-access sandbox.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
 ]
 
 
@@ -228,6 +235,122 @@ def call_companion(data_root: Path, method: str, path: str, body: dict[str, Any]
         return data
     finally:
         conn.close()
+
+
+_FULL_ACCESS_PLUGIN_NAMES = {
+    "browser", "chrome", "computer-use", "unified-computer-use",
+    "figma", "canva", "github", "gmail", "pages", "sites",
+}
+
+
+def _parse_skill_frontmatter(skill_md: Path) -> tuple[str, str]:
+    """Extract name and short description from a SKILL.md YAML frontmatter without external deps."""
+    name = skill_md.parent.name
+    desc = ""
+    try:
+        text = skill_md.read_text(encoding="utf-8", errors="ignore")[:2048]
+    except OSError:
+        return name, desc
+    m = re.match(r"^---\s*\r?\n(.*?)\r?\n---", text, re.DOTALL)
+    if not m:
+        return name, desc
+    for line in m.group(1).splitlines():
+        if line.startswith("name:"):
+            val = line.split(":", 1)[1].strip().strip("\"'")
+            if val:
+                name = val
+        elif line.startswith("description:"):
+            val = line.split(":", 1)[1].strip().strip("\"'")
+            if val:
+                desc = val[:180]
+    return name, desc
+
+
+def list_codex_capabilities(codex_home: Path | None = None) -> dict[str, Any]:
+    """Return a sanitized inventory of local Codex plugins, MCP servers, and skills (no secrets/env)."""
+    home = Path(codex_home) if codex_home else Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+    config_path = home / "config.toml"
+    cfg: dict[str, Any] = {}
+    config_present = config_path.exists()
+    if config_present:
+        try:
+            cfg = tomllib.loads(config_path.read_text(encoding="utf-8"))
+        except Exception:
+            cfg = {}
+
+    enabled_plugins: list[dict[str, str]] = []
+    disabled_plugins: list[dict[str, str]] = []
+    enabled_names: set[str] = set()
+    raw_plugins = cfg.get("plugins") or {}
+    if isinstance(raw_plugins, dict):
+        for full_id, meta in sorted(raw_plugins.items()):
+            if not isinstance(meta, dict):
+                continue
+            pname, _, market = full_id.partition("@")
+            entry = {"id": full_id, "name": pname, "marketplace": market}
+            if meta.get("enabled", True):
+                enabled_plugins.append(entry)
+                enabled_names.add(pname)
+            else:
+                disabled_plugins.append(entry)
+
+    cached_inactive: list[dict[str, str]] = []
+    cache_dir = home / "plugins" / "cache"
+    if cache_dir.is_dir():
+        for market_dir in sorted(cache_dir.iterdir()):
+            if not market_dir.is_dir() or market_dir.name.startswith("."):
+                continue
+            for plug_dir in sorted(market_dir.iterdir()):
+                if not plug_dir.is_dir() or plug_dir.name.startswith("."):
+                    continue
+                if plug_dir.name not in enabled_names:
+                    cached_inactive.append({"name": plug_dir.name, "marketplace": market_dir.name})
+
+    mcp_servers: list[dict[str, Any]] = []
+    raw_mcps = cfg.get("mcp_servers") or {}
+    if isinstance(raw_mcps, dict):
+        for srv_name, meta in sorted(raw_mcps.items()):
+            if not isinstance(meta, dict):
+                continue
+            is_enabled = bool(meta.get("enabled", True))
+            transport = "http" if "url" in meta else "stdio"
+            cmd = meta.get("command")
+            cmd_base = Path(str(cmd)).name if cmd else None
+            mcp_servers.append({
+                "name": srv_name,
+                "enabled": is_enabled,
+                "transport": transport,
+                "command_basename": cmd_base,
+                "requires_danger_full_access": True,
+            })
+
+    skills: list[dict[str, str]] = []
+    skills_dir = home / "skills"
+    if skills_dir.is_dir():
+        for sdir in sorted(skills_dir.iterdir()):
+            if not sdir.is_dir() or sdir.name.startswith("."):
+                continue
+            smd = sdir / "SKILL.md"
+            if smd.is_file():
+                sname, sdesc = _parse_skill_frontmatter(smd)
+                skills.append({"name": sname, "description": sdesc})
+
+    needs_full_access = sorted(
+        [p["name"] for p in enabled_plugins if p["name"] in _FULL_ACCESS_PLUGIN_NAMES]
+        + [m["name"] for m in mcp_servers if m["enabled"]]
+    )
+
+    return {
+        "codex_home": str(home),
+        "config_present": config_present,
+        "enabled_plugins": enabled_plugins,
+        "disabled_plugins": disabled_plugins,
+        "cached_inactive_plugins": cached_inactive,
+        "mcp_servers": mcp_servers,
+        "skills": skills,
+        "requires_danger_full_access": needs_full_access,
+        "note": "Plugins/MCPs in requires_danger_full_access (and OAuth remote plugins) typically require sandbox='danger-full-access' when invoked via headless Codex Companion.",
+    }
 
 
 def dispatch_tool(data_root: Path, name: str, args: dict[str, Any]) -> Any:
@@ -357,6 +480,8 @@ def dispatch_tool(data_root: Path, name: str, args: dict[str, Any]) -> Any:
         if args.get("approval_policy"):
             payload["approvalPolicy"] = args["approval_policy"]
         return call_companion(data_root, "PUT", "/api/permissions", payload)
+    if name == "codex_list_capabilities":
+        return list_codex_capabilities()
     raise ValueError(f"Unknown tool: {name}")
 
 

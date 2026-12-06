@@ -28,15 +28,17 @@ When the user names the target project/source and goal without specifying every 
 
 2. **Sandbox & Permission Selection**
    - **Read-only review / final completeness audit / diagnosis** → `sandbox: "read-only"`, `approval_policy: "never"`.
-   - **Technical implementation / scripting / tests / document generation within the project folder** → `sandbox: "workspace-write"`, `approval_policy: "never"`.
-   - **Cross-directory or multi-ecosystem plugin tasks** (e.g., invoking Codex's Blender, Bambu, Figma, or external local tools/plugins) → `sandbox: "danger-full-access"`, `approval_policy: "never"`.
+   - **Technical implementation / scripting / tests / local document generation (`documents`, `pdf`, `spreadsheets`, `presentations`) within the project folder** → `sandbox: "workspace-write"`, `approval_policy: "never"`.
+   - **Plugins & MCPs requiring `danger-full-access`** → **MUST use `sandbox: "danger-full-access"`** (with `approval_policy: "never"`) whenever Codex needs local cross-process/port MCPs (`blender`, `bambu-slicer`, `node_repl`), desktop/browser automation plugins (`browser`, `chrome`, `computer-use`, `unified-computer-use`), cross-directory paths, or remote OAuth plugins (`figma`, `canva`, `github`, `gmail`). Check the `requires_danger_full_access` field returned by `codex_list_capabilities`; otherwise the sandbox will block those plugins.
 
 3. **Creating or Updating Profiles**
    - You may directly call `codex_upsert_profile` to create or refine reusable custom profiles in `profiles.json` when a new recurring role is needed (never modify `builtin-work`).
 
 ## Standard Workflow
 
-1. Call `codex_companion_status`, `codex_list_projects`, and `codex_list_profiles` to resolve the exact project directory and profile.
+1. Call `codex_companion_status`, `codex_list_projects`, `codex_list_profiles`, and (whenever plugins, MCPs, modeling, slicing, or document tools may help) **`codex_list_capabilities`** to inspect enabled plugins, MCP servers, and skills.
+   - If a needed plugin is in `disabled_plugins` or `cached_inactive_plugins`, notify the user to enable (and sign in via OAuth if required) in Codex Desktop first instead of running blind.
+   - If the chosen plugin/MCP is listed under `requires_danger_full_access`, set `sandbox: "danger-full-access"` automatically and name the intended plugin/skill explicitly in the prompt.
 2. **Scoped Parallelism**: When working in parallel with Codex inside the same project, assign **disjoint subfolders** (e.g., Antigravity in `ui/` or `docs/`, Codex in `backend/`, `scripts/`, or `models/`) so both can work concurrently without conflict.
 3. Call `codex_start_thread(project, prompt, profile_id, sandbox, approval_policy, ...)` and record the returned `thread_id`.
 4. Use `codex_continue_thread(thread_id, prompt)` for follow-up turns in the same real context (auto-resumes across restarts).

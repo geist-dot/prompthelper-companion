@@ -78,7 +78,8 @@ class CompanionMcpTests(unittest.TestCase):
 
             tools_resp = rpc("tools/list")
             tool_names = [t["name"] for t in tools_resp["result"]["tools"]]
-            self.assertEqual(len(tool_names), 13)
+            self.assertEqual(len(tool_names), 14)
+            self.assertIn("codex_list_capabilities", tool_names)
             self.assertIn("codex_start_thread", tool_names)
             self.assertIn("codex_continue_thread", tool_names)
             self.assertIn("codex_upsert_profile", tool_names)
@@ -142,6 +143,44 @@ class CompanionMcpTests(unittest.TestCase):
             for p in (proc.stdout, proc.stderr):
                 if p:
                     p.close()
+
+
+    def test_list_capabilities_sanitized(self) -> None:
+        from companion_mcp import list_codex_capabilities
+
+        with tempfile.TemporaryDirectory(prefix="companion-caps-") as td:
+            fake_home = Path(td) / "fake-codex-home"
+            (fake_home / "plugins" / "cache" / "openai-curated-remote" / "figma").mkdir(parents=True)
+            (fake_home / "skills" / "blender-modeling").mkdir(parents=True)
+            (fake_home / "skills" / "blender-modeling" / "SKILL.md").write_text(
+                "---\nname: blender-modeling\ndescription: Build parametric 3D meshes in Blender\n---\nBody\n",
+                encoding="utf-8",
+            )
+            (fake_home / "config.toml").write_text(
+                '[plugins."documents@openai-primary-runtime"]\n'
+                'enabled = true\n'
+                '[plugins."browser@openai-bundled"]\n'
+                'enabled = true\n'
+                '[plugins."legacy@local"]\n'
+                'enabled = false\n'
+                '[mcp_servers.blender]\n'
+                'command = "C:/Tools/blender-mcp.exe"\n'
+                '[mcp_servers.blender.env]\n'
+                'API_SECRET = "TOP_SECRET_SHOULD_NOT_LEAK"\n',
+                encoding="utf-8",
+            )
+            caps = list_codex_capabilities(fake_home)
+            raw_json = json.dumps(caps, ensure_ascii=False)
+            self.assertNotIn("TOP_SECRET_SHOULD_NOT_LEAK", raw_json)
+            self.assertEqual([p["name"] for p in caps["enabled_plugins"]], ["browser", "documents"])
+            self.assertEqual([p["name"] for p in caps["disabled_plugins"]], ["legacy"])
+            self.assertEqual([p["name"] for p in caps["cached_inactive_plugins"]], ["figma"])
+            self.assertEqual(caps["mcp_servers"][0]["name"], "blender")
+            self.assertEqual(caps["mcp_servers"][0]["command_basename"], "blender-mcp.exe")
+            self.assertEqual(caps["skills"][0]["name"], "blender-modeling")
+            self.assertIn("blender", caps["requires_danger_full_access"])
+            self.assertIn("browser", caps["requires_danger_full_access"])
+            self.assertNotIn("documents", caps["requires_danger_full_access"])
 
 
 if __name__ == "__main__":

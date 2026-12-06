@@ -16,7 +16,12 @@ You are the primary platform (**Antigravity**) leading user communication, aesth
 
 When the user names the target project/source and goal without specifying every technical parameter, decide automatically using the following priority order (user's explicit instruction always overrides):
 
-1. **Prompt Profile Selection**
+1. **Target Project Selection (Active Workspace First)**
+   - **Always prefer the active workspace project of the current Antigravity conversation** whenever the user does not explicitly specify a different directory.
+   - Check `codex_list_projects` for a matching path; if the active workspace is not registered yet, register it via `codex_register_project(path)` (or pass its exact absolute path directly) instead of picking an unrelated previously registered project.
+   - Only switch to another project directory when the user explicitly names it (and confirm the target path explicitly before starting).
+
+2. **Prompt Profile Selection**
    - Call `codex_companion_status` and `codex_list_profiles`.
    - **Priority 1 (Developer Focus / Group Mode)**: If `mode_config.continuous` is `true`:
      - In `developer` mode, use `mode_config.developer[projectId]` if bound.
@@ -26,12 +31,12 @@ When the user names the target project/source and goal without specifying every 
      - Structured document drafting, non-code synthesis, or general Work-style tasks → choose `builtin-work` (`Work 方案`).
      - Otherwise → use the currently selected profile.
 
-2. **Sandbox & Permission Selection**
+3. **Sandbox & Permission Selection**
    - **Read-only review / final completeness audit / diagnosis** → `sandbox: "read-only"`, `approval_policy: "never"`.
    - **Technical implementation / scripting / tests / local document generation (`documents`, `pdf`, `spreadsheets`, `presentations`) within the project folder** → `sandbox: "workspace-write"`, `approval_policy: "never"`.
    - **Plugins & MCPs requiring `danger-full-access`** → **MUST use `sandbox: "danger-full-access"`** (with `approval_policy: "never"`) whenever Codex needs local cross-process/port MCPs (`blender`, `bambu-slicer`, `node_repl`), desktop/browser automation plugins (`browser`, `chrome`, `computer-use`, `unified-computer-use`), cross-directory paths, or remote OAuth plugins (`figma`, `canva`, `github`, `gmail`). Check the `requires_danger_full_access` field returned by `codex_list_capabilities`; otherwise the sandbox will block those plugins.
 
-3. **Creating or Updating Profiles**
+4. **Creating or Updating Profiles**
    - You may directly call `codex_upsert_profile` to create or refine reusable custom profiles in `profiles.json` when a new recurring role is needed (never modify `builtin-work`).
 
 ## Standard Workflow

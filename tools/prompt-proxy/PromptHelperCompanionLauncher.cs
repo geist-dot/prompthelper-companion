@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -29,21 +29,16 @@ internal static class PromptHelperCompanionLauncher
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
-            using (var output = new StreamWriter(log, false, new UTF8Encoding(false)))
-            using (var process = new Process { StartInfo = start })
+            // PowerShell redirects its own output to a file. No pipe handles can be
+            // inherited by a long-lived browser or WebView child.
+            start.RedirectStandardOutput = false;
+            start.RedirectStandardError = false;
+            start.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"& '" +
+                script.Replace("'", "''") + "' *>> '" + log.Replace("'", "''") + "'; if ($?) { exit 0 } else { exit 1 }\"";
+            using (var process = Process.Start(start))
             {
-                object sync = new object();
-                DataReceivedEventHandler record = delegate(object sender, DataReceivedEventArgs entry)
-                {
-                    if (entry.Data == null) return;
-                    lock (sync) { output.WriteLine(entry.Data); output.Flush(); }
-                };
-                process.OutputDataReceived += record;
-                process.ErrorDataReceived += record;
-                process.Start();
-                process.BeginOutputReadLine();
-                process.BeginErrorReadLine();
-                process.WaitForExit();
+                if (!process.WaitForExit(20000))
+                    throw new TimeoutException("副手启动脚本超过 20 秒未退出。");
                 if (process.ExitCode == 0) return 0;
                 throw new InvalidOperationException("副手启动进程退出，错误码 " + process.ExitCode + "。");
             }

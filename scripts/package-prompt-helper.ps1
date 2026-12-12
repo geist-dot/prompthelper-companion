@@ -39,7 +39,7 @@ $taskBundle=[IO.File]::ReadAllText("$taskRoot\artifacts\prompt-only\explorer-pro
 [IO.File]::WriteAllText("$taskOut\Start.cmd",'@echo off'+"`r`n"+'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-PromptHelper.ps1"'+"`r`n"+'pause'+"`r`n",[Text.Encoding]::ASCII)
 $companionOut = Join-Path $taskOut 'companion'
 New-Item -ItemType Directory -Force "$companionOut\static" | Out-Null
-foreach($f in @('companion.py','companion_store.py','companion_runner.py','companion_server.py','companion_mcp.py','Start-Companion.ps1','Start-Companion.cmd')){
+foreach($f in @('companion.py','companion_align.py','companion_icon.py','companion_window.py','companion_store.py','companion_runner.py','companion_server.py','companion_mcp.py','health_check.py','Start-Companion.ps1','Start-Companion.cmd')){
   Copy-Item -LiteralPath "$taskRoot\tools\companion\$f" -Destination $companionOut -Force
 }
 foreach($f in @('index.html','styles.css','app.js')){

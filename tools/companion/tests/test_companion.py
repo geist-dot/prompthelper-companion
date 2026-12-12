@@ -144,6 +144,29 @@ class CompanionStep1Tests(unittest.TestCase):
         )
         return base, data, proj, store, runner
 
+    def test_memory_events_and_context_notifications(self):
+        _, _, project, store, runner = self._make_env("memory-context")
+        for i in range(1000):
+            store.emit("sample", {"i": i})
+        with store._connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM events").fetchone()[0], 0)
+        self.assertEqual(store.latest_event_seq(), 1000)
+        self.assertEqual([x["seq"] for x in store.events_since(0, limit=300)], list(range(701, 1001)))
+        self.assertEqual([x["seq"] for x in store.wait_for_events(998, 0)], [999, 1000])
+        (project / "sample.py").write_text("hello")
+        store.create_thread_record(thread_id="ctx", project_path=str(project), profile_id="p", profile_name="Profile", origin="codex", sandbox="read-only", approval_policy="never", title="test", state="running")
+        ctx = store.set_context_state(thread_id="ctx", project_path=str(project), profile_name="Profile", mode="mount")
+        store.emit("context_sync", ctx)
+        runner._handle_notification("item/started", {"threadId": "ctx", "item": {"type": "commandExecution", "command": "type sample.py"}})
+        reads = [e for e in store.events_since(1000, 300) if e["type"] == "context_read"]
+        self.assertEqual((reads[-1]["payload"]["mode"], reads[-1]["payload"]["file"], reads[-1]["payload"]["op"]), ("reading", "sample.py", "read"))
+        runner._handle_notification("item/started", {"threadId": "ctx", "item": {"type": "fileChange", "changes": [{"path": "sample.py", "kind": "update"}]}})
+        edits = [e for e in store.events_since(1000, 300) if e["type"] == "context_read" and e["payload"]["op"] == "edit"]
+        self.assertEqual(edits[-1]["payload"]["file"], "sample.py")
+        runner._handle_notification("turn/completed", {"threadId": "ctx", "turn": {"status": "completed"}})
+        syncs = [e["payload"]["mode"] for e in store.events_since(1000, 300) if e["type"] == "context_sync"]
+        self.assertEqual(syncs, ["mount", "synced"])
+
     def test_artifact_refs_merge_and_public_payload(self) -> None:
         _, _, _, store, _ = self._make_env("refs-store")
         def write(refs):
@@ -223,6 +246,17 @@ class CompanionStep1Tests(unittest.TestCase):
         self.assertEqual(node("result")["refs"], expected)
         complete("another output")
         self.assertEqual(node("another output")["refs"], expected)
+
+    def test_builtin_audit_permissions(self) -> None:
+        _, _, _, store, runner = self._make_env("audit-profile-test")
+        try:
+            audit = next(p for p in store.read_profiles_settings()["profiles"] if p["id"] == "builtin-audit")
+            self.assertEqual(audit["base"]["text"], json.loads(BLOCKS_JSON.read_text(encoding="utf-8"))["auditBase"])
+            self.assertEqual(runner._effective_permissions(audit, None, None), ("read-only", "never"))
+            with self.assertRaisesRegex(ValueError, "requires sandbox"):
+                runner._effective_permissions(audit, "workspace-write", None)
+        finally:
+            runner.close()
 
     def test_store_profiles_projects_permissions_and_recovery(self) -> None:
         _, _, proj, store, runner = self._make_env("unit-store")
@@ -318,6 +352,16 @@ class CompanionStep1Tests(unittest.TestCase):
             st, pr = req("POST", "/api/projects", {"path": str(proj), "name": "DemoProj"})
             self.assertEqual(st, 201)
             proj_id = pr["project"]["id"]
+            (proj / ".git").mkdir()
+            (proj / ".git" / "HEAD").write_text("ref: refs/heads/feature/demo\n")
+            (proj / "example.py").touch()
+            st, _ = req("GET", "/api/context?project=" + proj_id, headers={"X-Companion-Token": ""})
+            self.assertEqual(st, 401)
+            st, preview = req("GET", "/api/context?project=" + proj_id)
+            self.assertEqual(st, 200)
+            self.assertEqual(preview["context"]["git_branch"], "feature/demo")
+            self.assertEqual(preview["context"]["mode"], "synced")
+            self.assertIn("example.py", preview["context"]["top_entries"])
 
             st, ps = req("GET", "/api/profiles")
             self.assertEqual(st, 200)
@@ -377,15 +421,207 @@ class CompanionStep1Tests(unittest.TestCase):
             self.assertEqual(st, 200)
 
             # 7. Bootstrap & traces reflect full activity
+            store.create_thread_record(thread_id="older-test", project_path=str(proj), profile_id="p", profile_name="p", origin="codex", sandbox="read-only", approval_policy="never", title="other", state="idle")
+            store.update_thread(tid, state="idle")
+            store.add_trace("test", "other thread", thread_id="older-test")
             st, boot = req("GET", "/api/bootstrap")
             self.assertEqual(st, 200)
-            self.assertEqual(len(boot["threads"]), 1)
+            self.assertEqual([t["thread_id"] for t in boot["threads"]], [tid])
+            self.assertEqual(boot["context_state"]["thread_id"], tid)
+            self.assertTrue(all(t["thread_id"] == tid for t in boot["traces"]))
+            self.assertTrue(all(a["thread_id"] == tid for a in boot["artifacts"]))
             self.assertGreaterEqual(len(boot["traces"]), 4)
+            modes = [e["payload"]["mode"] for e in store.events_since(0, 300) if e["type"] == "context_sync"]
+            self.assertEqual(modes, ["mount", "synced", "resume", "synced"])
+            store.update_thread("older-test", state="running")
+            store.update_thread(tid, state="idle")
+            self.assertEqual(req("GET", "/api/bootstrap")[1]["threads"][0]["thread_id"], "older-test")
         finally:
             server.shutdown()
             server.server_close()
             runner.close()
             t.join(timeout=3)
+
+
+class AlignmentHandoffUnitTests(unittest.TestCase):
+    def test_handoff_revision_and_validation(self):
+        from companion_align import AlignmentManager
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = AlignmentManager(Path(tmp))
+            state = manager.start(tmp, "topic", task_id="handoff-unit")
+            for side in ("antigravity", "codex"):
+                state = manager.perform("handoff-unit", "draft", side=side, body="draft")
+            state = manager.perform("handoff-unit", "propose", side="antigravity", plan="plan")
+            state = manager.perform("handoff-unit", "agree", side="codex", plan_hash=state["plan_hash"])
+            with self.assertRaises(ValueError):
+                manager.perform("handoff-unit", "handoff", summary="done", revision=state["revision"] - 1)
+            with self.assertRaises(ValueError):
+                manager.perform("handoff-unit", "handoff", summary="done", touched_files=[1])
+            state = manager.perform("handoff-unit", "handoff", summary="done", revision=state["revision"])
+            self.assertEqual(state["batons"][0]["seq"], 1)
+            self.assertEqual(state["latest_baseline"], state["batons"][0]["snapshot_baseline"])
+
+
+    def test_launch_and_audit_gate(self):
+        from companion_align import AlignmentManager
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = AlignmentManager(Path(tmp))
+            manager.start(tmp, "topic", task_id="gate")
+            for side in ("antigravity", "codex"):
+                manager.perform("gate", "draft", side=side, body="draft")
+            manager.perform("gate", "escalate", issue="issue")
+            state = manager.perform("gate", "resolve", ruling="decide", skip_alignment=True)
+            self.assertEqual(state["plan_hash"], hashlib.sha256(state["plan"].encode()).hexdigest())
+            self.assertIn("decide", manager.build_execution_brief("gate", tmp, "work")[1])
+            with self.assertRaises(ValueError):
+                manager.perform("gate", "settle", verdict="PASS", summary="no audit", thread_id="audit")
+            with self.assertRaises(ValueError):
+                manager.claim_launch("gate", tmp, "audit", is_audit=True)
+            from unittest.mock import patch
+            with patch("companion_align.time.time", return_value=1000):
+                _, _, token = manager.claim_launch("gate", tmp, "work", ttl_seconds=1000)
+            with patch("companion_align.time.time", return_value=1400):
+                with self.assertRaisesRegex(ValueError, "Another launch"):
+                    manager.claim_launch("gate", tmp, "work")
+            manager.abort_launch("gate", token, error="failed", thread_id="failed-thread")
+            state = manager.get_status("gate")
+            self.assertNotIn("pending_launch", state)
+            self.assertEqual(state["last_failed_thread_id"], "failed-thread")
+            _, _, token = manager.claim_launch("gate", tmp, "work")
+            manager.commit_launch("gate", token, thread_id="impl")
+            with self.assertRaises(ValueError):
+                manager.perform("gate", "handoff", side="antigravity", summary="wrong")
+            manager.perform("gate", "handoff", side="codex", next_owner="deepseek", summary="to deepseek")
+            manager.perform("gate", "handoff", side="deepseek", next_owner="codex", summary="back")
+            _, brief, token = manager.claim_launch("gate", tmp, "audit", is_audit=True)
+            self.assertIn("Unverified Builder Handoff Claims", brief)
+            state = manager.commit_launch("gate", token, thread_id="audit", is_audit=True)
+            self.assertEqual(state["active_thread_id"], "impl")
+            with self.assertRaises(ValueError):
+                manager.perform("gate", "settle", verdict="PASS", summary="wrong", thread_id="other")
+            with self.assertRaises(ValueError):
+                manager.perform("gate", "settle", verdict="PASS", summary="missing audit id")
+            state = manager.perform("gate", "settle", verdict="FAIL", summary="rework", thread_id="audit")
+            self.assertIsNone(state["audit_thread_id"])
+            with self.assertRaises(ValueError):
+                manager.perform("gate", "settle", verdict="PASS", summary="no new audit", thread_id="audit")
+            _, _, token = manager.claim_launch("gate", tmp, "audit", is_audit=True)
+            manager.commit_launch("gate", token, thread_id="audit2", is_audit=True)
+            manager.perform("gate", "settle", verdict="PASS", summary="done", thread_id="audit2")
+            with self.assertRaisesRegex(ValueError, "cannot be reopened"):
+                manager.start(tmp, "reopen", task_id="gate")
+            for action in ("handoff", "settle"):
+                with self.assertRaisesRegex(ValueError, "already settled"):
+                    manager.perform("gate", action, summary="blocked", thread_id="audit2")
+            with self.assertRaisesRegex(ValueError, "already settled"):
+                manager.claim_launch("gate", tmp, "blocked")
+            with self.assertRaisesRegex(ValueError, "already settled"):
+                manager.commit_launch("gate", "bad", thread_id="bad")
+            with self.assertRaisesRegex(ValueError, "already settled"):
+                manager.build_execution_brief("gate", tmp, "blocked")
+            self.assertEqual(manager.find_task_for_implementation_thread("impl")["phase"], "settled")
+
+    def test_brief_budget(self):
+        from companion_align import AlignmentManager
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = AlignmentManager(Path(tmp))
+            manager.start(tmp, "topic", task_id="budget")
+            for side in ("antigravity", "codex"):
+                manager.perform("budget", "draft", side=side, body="draft")
+            state = manager.perform("budget", "propose", plan="x" * 20000)
+            manager.perform("budget", "agree", side="codex", plan_hash=state["plan_hash"])
+            prefix, prompt = manager.build_execution_brief("budget", tmp, "USER PROMPT")[1].rsplit("\n\n", 1)
+            self.assertLessEqual(len((prefix + "\n\n" + prompt).encode("utf-8")), 16384)
+            self.assertIn("[truncated]", prefix)
+            self.assertEqual(prompt, "USER PROMPT")
+
+
+    def test_long_utf8_plan_and_claims(self):
+        from companion_align import AlignmentManager
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = AlignmentManager(Path(tmp))
+            manager.start(tmp, "topic", task_id="utf8")
+            for side in ("antigravity", "codex"):
+                manager.perform("utf8", "draft", side=side, body="draft")
+            manager.perform("utf8", "propose", plan="\u8ba1" * 20000)
+            manager.perform("utf8", "escalate", issue="issue")
+            manager.perform("utf8", "resolve", ruling="RULING-KEEP", skip_alignment=True)
+            _, _, token = manager.claim_launch("utf8", tmp, "work")
+            manager.commit_launch("utf8", token, thread_id="impl")
+            _, _, token = manager.claim_launch("utf8", tmp, "audit", is_audit=True)
+            manager.commit_launch("utf8", token, thread_id="audit", is_audit=True)
+            manager.perform("utf8", "settle", verdict="FAIL", summary="REWORK-KEEP", thread_id="audit")
+            for is_audit in (False, True):
+                brief = manager.build_execution_brief("utf8", tmp, "prompt", is_audit=is_audit)[1]
+                self.assertLessEqual(len(brief.encode("utf-8")), 16384)
+                self.assertIn("RULING-KEEP", brief)
+                self.assertIn("REWORK-KEEP", brief)
+                self.assertIn("[truncated]", brief)
+                if is_audit:
+                    self.assertIn("Unverified Builder Handoff Claims", brief)
+
+    def test_baseline_hashes_full_dirty_file(self):
+        from companion_align import compute_baseline
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", tmp], check=True, capture_output=True)
+            path = Path(tmp) / "dirty.bin"
+            path.write_bytes(b"a" * (600 * 1024) + b"x")
+            first = compute_baseline(Path(tmp))
+            path.write_bytes(b"a" * (600 * 1024) + b"y")
+            self.assertNotEqual(first, compute_baseline(Path(tmp)))
+
+
+    def test_restart_retains_threads_and_rejects_live_claim(self):
+        from companion_align import AlignmentManager
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = AlignmentManager(Path(tmp))
+            manager.start(tmp, "topic", task_id="restart")
+            for side in ("antigravity", "codex"):
+                manager.perform("restart", "draft", side=side, body="draft")
+            state = manager.perform("restart", "propose", plan="plan")
+            manager.perform("restart", "agree", side="codex", plan_hash=state["plan_hash"])
+            state = manager.perform("restart", "handoff", side="antigravity", summary="done", thread_id="handoff-thread")
+            self.assertIn("handoff-thread", state["implementation_thread_ids"])
+            _, _, token = manager.claim_launch("restart", tmp, "work")
+            with self.assertRaisesRegex(ValueError, "launch is in progress"):
+                manager.start(tmp, "restart", task_id="restart")
+            manager.commit_launch("restart", token, thread_id="impl-thread")
+            state = manager.start(tmp, "restart", task_id="restart")
+            self.assertIn("handoff-thread", state["implementation_thread_ids"])
+            self.assertIn("impl-thread", state["implementation_thread_ids"])
+            self.assertEqual(manager.find_task_for_implementation_thread("handoff-thread")["task_id"], "restart")
+
+    def test_latest_steps_and_claims_have_separate_budget(self):
+        from companion_align import AlignmentManager
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = AlignmentManager(Path(tmp))
+            manager.start(tmp, "topic", task_id="claims")
+            for side in ("antigravity", "codex"):
+                manager.perform("claims", "draft", side=side, body="draft")
+            state = manager.perform("claims", "propose", plan="plan")
+            manager.perform("claims", "agree", side="codex", plan_hash=state["plan_hash"])
+            manager.perform("claims", "handoff", side="antigravity", next_owner="codex", summary="old" * 2000)
+            manager.perform("claims", "handoff", side="codex", next_owner="antigravity", summary="NEWEST-CLAIM", completed_steps=["x" * 5000], next_steps=["NEXT-KEEP"])
+            work = manager.build_execution_brief("claims", tmp, "work")[1]
+            self.assertIn("NEXT-KEEP", work)
+            self.assertLess(work.index("NEXT-KEEP"), work.index("completed_steps"))
+            audit = manager.build_execution_brief("claims", tmp, "audit", is_audit=True)[1]
+            self.assertIn("NEWEST-CLAIM", audit)
+            self.assertLess(audit.index("NEWEST-CLAIM"), audit.index("oldoldold"))
+            self.assertLessEqual(len(audit.encode("utf-8")), 16384)
+
+    def test_baseline_from_git_subdirectory(self):
+        from companion_align import compute_baseline
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", tmp], check=True, capture_output=True)
+            sub = Path(tmp) / "sub"
+            sub.mkdir()
+            dirty = sub / "dirty.bin"
+            dirty.write_bytes(b"x" * (600 * 1024) + b"a")
+            before = compute_baseline(sub)
+            dirty.write_bytes(b"x" * (600 * 1024) + b"b")
+            self.assertNotEqual(before, compute_baseline(sub))
 
 
 if __name__ == "__main__":

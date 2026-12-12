@@ -2,6 +2,8 @@
   'use strict';
 
   const WORK_PROFILE_ID = 'builtin-work';
+  const AUDIT_PROFILE_ID = 'builtin-audit';
+  const isBuiltinProfile = (id) => id === WORK_PROFILE_ID || id === AUDIT_PROFILE_ID;
   const TOKEN = document.querySelector('meta[name="companion-token"]')?.getAttribute('content') || '';
   const GLYPHS = '░▒▓╱╲┼▪▫·:+/\\|_-=';
   const morphTimers = new WeakMap();
@@ -50,17 +52,22 @@
     s.raf = requestAnimationFrame(step);
   }
 
-  async function api(method, path, body) {
+  async function api(method, path, body, timeoutMs = 12000) {
     const headers = { 'X-Companion-Token': TOKEN };
     const init = { method, headers };
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(body);
     }
-    const resp = await fetch(path, init);
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
-    return data;
+    const controller = new AbortController();
+    init.signal = controller.signal;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(path, init);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+      return data;
+    } finally { clearTimeout(timer); }
   }
 
   function fmtTime(ts) {
@@ -76,16 +83,22 @@
 
   function applyWindowsAccent(hex) {
     if (!hex || !/^#[0-9a-f]{6}$/i.test(hex)) return;
+    state.accentHex = hex;
     const root = document.documentElement.style;
     root.setProperty('--ph-stage-accent', hex);
     root.setProperty('--ph-stage-hairline', hexToRgba(hex, 0.45));
     root.setProperty('--ph-stage-whisper', hexToRgba(hex, 0.12));
     root.setProperty('--ph-stage-wipe', hexToRgba(hex, 0.16));
+    syncWindowChromeTheme();
   }
 
   const state = {
     surface: 'stage', // 'stage' (rose-magenta showcase) | 'dev' (purple developer console)
     activeView: 'collab',
+    engine: 'codex', // 'codex' | 'deepseek'
+    dshTheme: 'amber', // 'amber' | 'cobalt' | 'slate'
+    dshState: null,
+    accentHex: '#EA005E',
     paused: false,
     backendRunning: false,
     liveStage: 'idle',
@@ -131,6 +144,14 @@
     prevCurveGeom: {},
     flowPlansByThread: {},
     reflowAnimFrame: 0,
+    // Project context hydration & live-read telemetry state
+    contextState: null,
+    ctxOpen: false,
+    ctxSettleTimer: 0,
+    lastCtxPhase: '',
+    lastCtxTarget: '',
+    seenCtxPaths: new Set(),
+    serverStartedAt: 0,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -346,15 +367,105 @@
     }
   }
 
-  function setSurface(next) {
+  const DSH_PALETTES = {
+    amber: {
+      dark: { caption: '#09090b', border: '#ffdd00', text: '#ffdd00', accent: '#ffdd00' },
+      light: { caption: '#141417', border: '#ffdd00', text: '#ffdd00', accent: '#ffdd00' },
+    },
+    cobalt: {
+      dark: { caption: '#09090b', border: '#ffdd00', text: '#ffdd00', accent: '#ffdd00' },
+      light: { caption: '#141417', border: '#ffdd00', text: '#ffdd00', accent: '#ffdd00' },
+    },
+    slate: {
+      dark: { caption: '#09090b', border: '#ffdd00', text: '#ffdd00', accent: '#ffdd00' },
+      light: { caption: '#141417', border: '#ffdd00', text: '#ffdd00', accent: '#ffdd00' },
+    },
+  };
+
+  let lastChromeTheme = "";
+  function syncWindowChromeTheme() {
+    const isLight = document.body.classList.contains('light');
+    const modeKey = isLight ? 'light' : 'dark';
+    let spec;
+    if (state.engine === 'deepseek') {
+      const pal = DSH_PALETTES[state.dshTheme] || DSH_PALETTES.amber;
+      spec = pal[modeKey];
+      document.title = 'DeepSeek 应急副手 · PromptHelper Companion';
+    } else if (state.surface === 'dev') {
+      spec = isLight
+        ? { caption: '#f5f3ff', border: '#6246ea', text: '#1e1b4b', accent: '#6246ea' }
+        : { caption: '#141022', border: '#8e75f5', text: '#ede9fe', accent: '#8e75f5' };
+      document.title = 'Codex 开发者 · PromptHelper Companion';
+    } else {
+      spec = isLight
+        ? { caption: '#fafafa', border: state.accentHex || '#EA005E', text: '#111114', accent: state.accentHex || '#EA005E' }
+        : { caption: '#0d0d0f', border: state.accentHex || '#EA005E', text: '#f4f4f6', accent: state.accentHex || '#EA005E' };
+      document.title = 'Codex 副手 · PromptHelper Companion';
+    }
+    const metaTheme = $('meta-theme-color');
+    if (metaTheme) metaTheme.setAttribute('content', spec.caption);
+    const pill = $('titlebar-mode-pill');
+    if (pill) {
+      pill.textContent = state.engine === 'deepseek'
+        ? 'DSH-AUX'
+        : (state.surface === 'dev' ? 'DEV' : 'CODEX');
+    }
+    const fav = $('dynamic-favicon');
+    if (fav) {
+      const bg = encodeURIComponent(isLight ? '#ffffff' : '#111113');
+      const dot = encodeURIComponent(spec.accent);
+      fav.setAttribute('href', `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='${bg}'/%3E%3Ccircle cx='8' cy='8' r='3.5' fill='${dot}'/%3E%3C/svg%3E`);
+    }
+    const themeKey = JSON.stringify([spec.caption, spec.border, spec.text, isLight]);
+    if (themeKey === lastChromeTheme) return;
+    lastChromeTheme = themeKey;
+    api('POST', '/api/window/theme', {
+      caption: spec.caption,
+      border: spec.border,
+      text: spec.text,
+      dark: !isLight,
+    }).catch(() => {});
+  }
+
+  function applyEngineState(engine, dshTheme) {
+    const nextEngine = engine === 'deepseek' ? 'deepseek' : 'codex';
+    const nextTheme = DSH_PALETTES[dshTheme] ? dshTheme : (state.dshTheme || 'amber');
+    state.engine = nextEngine;
+    state.dshTheme = nextTheme;
+    win.dataset.engine = nextEngine;
+    win.dataset.dshTheme = nextTheme;
+    const engBtn = $('btn-engine-toggle');
+    if (engBtn) {
+      engBtn.setAttribute('aria-pressed', String(nextEngine === 'deepseek'));
+      engBtn.title = nextEngine === 'deepseek'
+        ? '点击退出 DeepSeek 接管并恢复 Codex 副手'
+        : '切换 DeepSeek Harness 应急接管模式（自动封存 Codex 额度）';
+    }
+    const brandTag = $('stage-brand-tag');
+    if (brandTag) brandTag.textContent = nextEngine === 'deepseek' ? 'ENDFIELD // DSH-AUX' : 'ENDFIELD // CDX';
+    if (nextEngine === 'deepseek' && state.surface === 'dev') {
+      setSurface('stage');
+    } else {
+      $('chrome-title').textContent = nextEngine === 'deepseek'
+        ? 'DEEPSEEK · AUX'
+        : (state.surface === 'dev' ? 'CODEX · DEV' : 'CODEX');
+      syncWindowChromeTheme();
+    }
+  }
+
+  function setSurface(next, initial = false) {
+    if (state.engine === 'deepseek' && next === 'dev') return;
     state.surface = next;
     const isDev = next === 'dev';
     win.dataset.surface = next;
     $('surface-stage').classList.toggle('hidden', isDev);
     $('surface-dev').classList.toggle('hidden', !isDev);
-    $('chrome-title').textContent = isDev ? 'CODEX · DEV' : 'CODEX';
+    $('chrome-title').textContent = state.engine === 'deepseek'
+      ? 'DEEPSEEK · AUX'
+      : (isDev ? 'CODEX · DEV' : 'CODEX');
     $('surface-toggle-label').textContent = isDev ? '主屏' : '开发者';
-    requestWindowResize(isDev ? 'dev' : state.layoutMode);
+    if (!initial) requestWindowResize(isDev ? 'dev' : state.layoutMode);
+    syncWindowChromeTheme();
     if (!isDev) {
       window.setTimeout(() => {
         if (state.camAuto && state.focusedNodeId && state.flowNodes[state.focusedNodeId]) {
@@ -370,8 +481,62 @@
     state.manualCollapsed = next === 'compact';
     setLayoutMode(next, true);
   });
+
+  // Own Custom Frameless Titlebar Window Controls (pywebview.api + Win32 fallback)
+  async function invokeWindowControl(action) {
+    const pw = window.pywebview && window.pywebview.api;
+    try {
+      if (pw) {
+        if (action === 'minimize' && typeof pw.minimize === 'function') { await pw.minimize(); return; }
+        if (action === 'maximize' && typeof pw.toggle_maximize === 'function') { await pw.toggle_maximize(); return; }
+        if (action === 'close' && typeof pw.close === 'function') { await pw.close(); return; }
+      }
+    } catch (_) {}
+    api('POST', '/api/window/control', { action }).catch(() => {});
+  }
+  const btnWinMin = $('win-btn-min');
+  const btnWinMax = $('win-btn-max');
+  const btnWinClose = $('win-btn-close');
+  const tbDrag = $('titlebar-drag');
+  if (btnWinMin) btnWinMin.addEventListener('click', () => invokeWindowControl('minimize'));
+  if (btnWinMax) btnWinMax.addEventListener('click', () => invokeWindowControl('maximize'));
+  if (btnWinClose) btnWinClose.addEventListener('click', () => invokeWindowControl('close'));
+  if (tbDrag) {
+    tbDrag.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || e.detail !== 1) return;
+      const pw = window.pywebview && window.pywebview.api;
+      if (pw && typeof pw.start_drag === 'function') {
+        e.preventDefault();
+        pw.start_drag().catch(() => {});
+      }
+    });
+    tbDrag.addEventListener('dblclick', () => invokeWindowControl('maximize'));
+  }
   $('btn-surface-toggle').addEventListener('click', () => setSurface(state.surface === 'stage' ? 'dev' : 'stage'));
   $('stage-open-dev').addEventListener('click', () => setSurface('dev'));
+  $('btn-engine-toggle').addEventListener('click', async () => {
+    if (state.busy) return;
+    const nextEngine = state.engine === 'deepseek' ? 'codex' : 'deepseek';
+    try {
+      const res = await api('POST', '/api/engine', { engine: nextEngine, dshTheme: state.dshTheme });
+      state.paused = Boolean(res.paused);
+      applyEngineState(res.engine_config.engine, res.engine_config.dshTheme);
+      await loadBootstrap(true);
+      setFoot(nextEngine === 'deepseek'
+        ? 'DSH 应急接管已开启 · Codex 已自动停用保额'
+        : '已退出 DSH 接管 · Codex 副手通道已恢复');
+    } catch (e) { setFoot(e.message, true); }
+  });
+  document.querySelectorAll('[data-dsh-swatch]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const theme = btn.getAttribute('data-dsh-swatch');
+      if (!theme) return;
+      applyEngineState(state.engine, theme);
+      try {
+        await api('POST', '/api/engine', { engine: state.engine, dshTheme: theme });
+      } catch (_) {}
+    });
+  });
 
   // Theme toggle
   const btnTheme = $('btn-theme');
@@ -379,6 +544,7 @@
     document.body.classList.toggle('light', light);
     btnTheme.textContent = light ? '深色' : '浅色';
     try { localStorage.setItem('ph-companion-theme', light ? 'light' : 'dark'); } catch (_) {}
+    syncWindowChromeTheme();
   }
   const savedTheme = (() => { try { return localStorage.getItem('ph-companion-theme'); } catch (_) { return null; } })();
   applyTheme(savedTheme === 'light');
@@ -512,13 +678,18 @@
 
   function currentThread() {
     if (!state.threads.length) return null;
+    const isDsh = state.engine === 'deepseek';
+    const pool = isDsh
+      ? state.threads.filter((t) => String(t.thread_id || '').startsWith('dsh-'))
+      : state.threads.filter((t) => !String(t.thread_id || '').startsWith('dsh-'));
+    if (!pool.length) return null;
     // Always prioritize an actively running thread on Stage so new delegations auto-focus & auto-expand!
-    const activeRunning = state.threads.find((t) => t.state === 'running' || t.state === 'starting');
+    const activeRunning = pool.find((t) => t.state === 'running' || t.state === 'starting');
     if (activeRunning && state.surface === 'stage') {
       state.selectedThreadId = activeRunning.thread_id;
       return activeRunning;
     }
-    return state.threads.find((t) => t.thread_id === state.selectedThreadId) || state.threads[0];
+    return pool.find((t) => t.thread_id === state.selectedThreadId) || pool[0];
   }
 
   function copyPathText(path) {
@@ -653,7 +824,7 @@
     state.camScale = scale;
     const rig = $('stage-flow-canvas');
     if (rig) {
-      rig.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
+      rig.style.transform = `translate(${Math.round(tx)}px, ${Math.round(ty)}px) scale(${scale.toFixed(3)})`;
     }
     const coord = $('stage-cam-coord');
     if (coord) {
@@ -1441,7 +1612,8 @@
     agyG.addEventListener('click', () => { state.camAuto = false; syncCamButtons(); cameraFocusNode('node-agy'); });
     svg.appendChild(agyG);
 
-    // Col 2: CODEX Hub Plate
+    // Col 2: CODEX / DEEPSEEK Hub Plate
+    const isDsh = state.engine === 'deepseek';
     const cdxG = svgEl('g', { class: 'flow-node clickable' });
     cdxG.appendChild(svgEl('polygon', {
       points: chamferPts(cdxX, cdxY, cdxW, cdxH, 8),
@@ -1449,10 +1621,10 @@
       'data-node-id': 'node-cdx',
     }));
     cdxG.appendChild(svgEl('rect', { x: cdxX, y: cdxY, width: 4, height: cdxH, class: 'flow-plate-accent-bar' }));
-    const cdxT = svgEl('text', { x: cdxX + cdxW / 2 + 2, y: cdxY + 21, 'text-anchor': 'middle', class: 'flow-node-title' }); cdxT.textContent = 'CODEX';
+    const cdxT = svgEl('text', { x: cdxX + cdxW / 2 + 2, y: cdxY + 21, 'text-anchor': 'middle', class: 'flow-node-title' }); cdxT.textContent = isDsh ? 'DEEPSEEK' : 'CODEX';
     const stageShort = shellState === 'running'
       ? (state.liveStage === 'tool' ? 'TOOL' : (state.liveStage === 'writing' ? 'WRITE' : 'THINK'))
-      : (shellState === 'paused' ? 'PAUSE' : 'READY');
+      : (shellState === 'paused' ? 'PAUSE' : (isDsh ? 'AUX' : 'READY'));
     const cdxS = svgEl('text', { x: cdxX + cdxW / 2 + 2, y: cdxY + 35, 'text-anchor': 'middle', class: 'flow-node-sub' }); cdxS.textContent = '//' + stageShort;
     const pCls = shellState === 'running' ? ' active' : (cur ? ' done' : '');
     cdxG.append(
@@ -1703,6 +1875,7 @@
       btn.addEventListener('click', () => {
         state.stageProjectId = p.id;
         renderStageProjects(cur);
+        previewProjectContext(p);
       });
       chips.appendChild(btn);
     });
@@ -1710,6 +1883,163 @@
     if (copyBtn) {
       copyBtn.disabled = !active;
       copyBtn.title = active ? ('复制：' + active.path) : '';
+    }
+  }
+
+  const CTX_PHASE_LABELS = {
+    standby: 'STANDBY',
+    mount: 'MOUNT',
+    resume: 'RESUME',
+    reading: 'READING',
+    synced: 'SYNCED',
+  };
+
+  function scheduleCtxSettle() {
+    if (state.ctxSettleTimer) clearTimeout(state.ctxSettleTimer);
+    state.ctxSettleTimer = setTimeout(() => {
+      state.ctxSettleTimer = 0;
+      const ctx = state.contextState;
+      if (ctx && (ctx.mode === 'mount' || ctx.mode === 'resume' || ctx.mode === 'reading')) {
+        state.contextState = { ...ctx, mode: 'synced' };
+        renderContextStrip(currentThread(), false);
+      }
+    }, 2200);
+  }
+
+  function renderContextStrip(cur, animate) {
+    const strip = $('stage-ctx-strip');
+    if (!strip) return;
+    const phaseEl = $('stage-ctx-phase');
+    const targetEl = $('stage-ctx-target');
+    const branchEl = $('stage-ctx-branch');
+    const countEl = $('stage-ctx-count');
+    const drawer = $('stage-ctx-drawer');
+    const metaEl = $('stage-ctx-meta');
+    const filesEl = $('stage-ctx-files');
+    const toggleBtn = $('stage-ctx-toggle');
+
+    const ctx = state.contextState || {};
+    const mode = CTX_PHASE_LABELS[ctx.mode] ? ctx.mode : (cur ? 'synced' : 'standby');
+    const phaseText = CTX_PHASE_LABELS[mode] || 'STANDBY';
+    const files = Array.isArray(ctx.files) ? ctx.files : [];
+    const topEntries = Array.isArray(ctx.top_entries) ? ctx.top_entries : [];
+    const readCount = Number(ctx.read_count || files.length || 0);
+    const entryCount = Number(ctx.entry_count || topEntries.length || 0);
+    const projName = ctx.project_name || (cur && cur.project_path ? cur.project_path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() : '');
+    const lastFile = ctx.file || (files.length ? files[files.length - 1].path : '');
+
+    let targetText = '等待接入项目上下文';
+    if (mode === 'reading' && lastFile) {
+      targetText = lastFile;
+    } else if (mode === 'mount') {
+      targetText = projName ? ('挂载项目 · ' + projName) : '正在挂载项目上下文…';
+    } else if (mode === 'resume') {
+      targetText = projName ? ('续接上下文 · ' + projName) : '正在水合会话上下文…';
+    } else if (mode === 'synced') {
+      if (lastFile) targetText = (projName ? (projName + ' · ') : '') + lastFile;
+      else if (projName) targetText = projName + (entryCount ? (' · ' + entryCount + ' 项') : ' · 上下文已就绪');
+    }
+
+    strip.dataset.ctxMode = mode;
+    strip.dataset.ctxOpen = String(Boolean(state.ctxOpen));
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', String(Boolean(state.ctxOpen)));
+    if (drawer) drawer.hidden = !state.ctxOpen;
+
+    if (phaseEl) {
+      if (animate && state.lastCtxPhase && state.lastCtxPhase !== phaseText) {
+        asciiMorph(phaseEl, phaseText, { duration: 180, mono: true });
+      } else {
+        phaseEl.textContent = phaseText;
+      }
+      state.lastCtxPhase = phaseText;
+    }
+    if (targetEl) {
+      if (animate && state.lastCtxTarget && state.lastCtxTarget !== targetText) {
+        asciiMorph(targetEl, targetText, { duration: 220, mono: true });
+      } else {
+        targetEl.textContent = targetText;
+      }
+      targetEl.title = ctx.project_path || targetText;
+      state.lastCtxTarget = targetText;
+    }
+    if (branchEl) {
+      const br = (ctx.git_branch || '').trim();
+      branchEl.hidden = !br;
+      if (br) branchEl.textContent = '⎇ ' + br;
+    }
+    if (countEl) {
+      if (readCount > 0) countEl.textContent = readCount + ' READ';
+      else if (entryCount > 0) countEl.textContent = entryCount + ' ITEM';
+      else countEl.textContent = '0 FILE';
+    }
+
+    if (metaEl) {
+      const parts = [];
+      if (ctx.project_path) parts.push(ctx.project_path);
+      if (ctx.profile_name) parts.push('方案: ' + ctx.profile_name);
+      if (entryCount > 0 && !files.length) parts.push('顶层 ' + entryCount + ' 项');
+      metaEl.textContent = parts.join('  ·  ') || '点击上方项目芯片可预览目录上下文，任务执行时实时显示已读文件';
+    }
+    if (filesEl) {
+      filesEl.replaceChildren();
+      const items = files.length
+        ? files.slice(-16).reverse()
+        : topEntries.slice(0, 6).map((name) => ({ path: name, op: 'dir' }));
+      if (!items.length) {
+        const empty = document.createElement('span');
+        empty.className = 'ph-note';
+        empty.textContent = '本轮尚未读取具体文件';
+        filesEl.appendChild(empty);
+      } else {
+        items.forEach((item) => {
+          const path = typeof item === 'string' ? item : (item && item.path ? String(item.path) : '');
+          if (!path) return;
+          const op = (item && item.op ? String(item.op) : 'read').toUpperCase();
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          const isFresh = animate && !state.seenCtxPaths.has(path);
+          btn.className = 'ef-ctx-chip' + (isFresh ? ' fresh' : '');
+          btn.title = '点击复制：' + path;
+          const opEl = document.createElement('span');
+          opEl.className = 'ef-ctx-chip-op';
+          opEl.textContent = op;
+          const pEl = document.createElement('span');
+          pEl.className = 'ef-ctx-chip-path';
+          pEl.textContent = path;
+          btn.append(opEl, pEl);
+          btn.addEventListener('click', () => copyPathText(path));
+          filesEl.appendChild(btn);
+          state.seenCtxPaths.add(path);
+        });
+      }
+    }
+  }
+
+  let ctxPreviewReqId = 0;
+  async function previewProjectContext(proj) {
+    if (!proj || !proj.path) return;
+    const reqId = ++ctxPreviewReqId;
+    state.contextState = {
+      ...(state.contextState || {}),
+      project_name: proj.name || '',
+      project_path: proj.path || '',
+      mode: 'mount',
+      file: '',
+    };
+    pulseSignal(2, 'forward');
+    renderContextStrip(currentThread(), true);
+    try {
+      const resp = await api('GET', '/api/context?project=' + encodeURIComponent(proj.id || proj.path), undefined, 6000);
+      if (reqId !== ctxPreviewReqId) return;
+      if (resp && resp.context) {
+        state.contextState = { ...resp.context, mode: 'reading' };
+        renderContextStrip(currentThread(), true);
+        scheduleCtxSettle();
+      }
+    } catch (_) {
+      if (reqId !== ctxPreviewReqId) return;
+      state.contextState = { ...(state.contextState || {}), mode: 'synced' };
+      renderContextStrip(currentThread(), false);
     }
   }
 
@@ -1740,20 +2070,36 @@
 
   // Render Stage Surface (Wide/Compact Endfield Tactical Camera + PRTS Storyboard)
   function renderStage(cur, shellState, tokText, replyText) {
+    const isDsh = state.engine === 'deepseek';
     const badgeMap = {
-      idle: 'STANDBY',
+      idle: isDsh ? 'AUXILIARY' : 'STANDBY',
       running: state.liveStage === 'tool' ? 'TOOL EXEC' : (state.liveStage === 'writing' ? 'STREAMING' : 'THINKING'),
       paused: 'PAUSED',
       unknown: 'REVIEW',
       error: 'ERROR',
     };
     const detailMap = {
-      idle: state.backendRunning ? '无头引擎在线，随时响应委托' : '无头引擎就绪，等待反重力派发',
-      running: state.liveStageDetail || '正在后台执行协作任务…',
+      idle: isDsh
+        ? 'DeepSeek 应急接管待命 · Codex 额度已封存'
+        : (state.backendRunning ? '无头引擎在线，随时响应委托' : '无头引擎就绪，等待反重力派发'),
+      running: state.liveStageDetail || (isDsh ? 'DeepSeek Harness 后台执行中…' : '正在后台执行协作任务…'),
       paused: '已暂停介入 · 仅保留配置与路径复制',
       unknown: '上次轮次异常中断，需核查后继续',
       error: (cur && cur.error_note) || '上次执行发生错误',
     };
+
+    if (isDsh) {
+      const dshCwd = (cur && cur.project_path) || (state.dshState && state.dshState.cwd) || '';
+      const cwdBase = dshCwd ? dshCwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() : '';
+      const projStamp = $('dsh-proj-veil-stamp');
+      if (projStamp) projStamp.textContent = cwdBase ? `LOCKED // CWD: ${cwdBase}` : 'LOCKED // CWD BY ANTIGRAVITY';
+      const metaStamp = $('dsh-meta-veil-stamp');
+      if (metaStamp) {
+        const dshModel = (cur && cur.model) || (state.dshState && state.dshState.model) || 'deepseek-flash';
+        const dshEff = (state.dshState && state.dshState.reasoning_effort) || 'high';
+        metaStamp.textContent = `SEALED // ${dshModel} · ${dshEff}`;
+      }
+    }
 
     const hasTask = Boolean(cur);
     win.dataset.hasTask = String(hasTask);
@@ -1788,7 +2134,9 @@
 
     const nextTaskText = cur
       ? (cur.last_prompt || cur.title || cur.thread_id)
-      : '尚无活跃委托 · 在 Antigravity 中直接指派任务';
+      : (isDsh
+        ? 'DSH 应急通道就绪 · 等待 Antigravity 通过 deepseek-harness 派发'
+        : '尚无活跃委托 · 在 Antigravity 中直接指派任务');
     const inlineTitle = $('stage-hud-inline-title');
     if (inlineTitle) inlineTitle.textContent = nextTaskText;
     const inlineMetrics = $('stage-hud-inline-metrics');
@@ -1806,12 +2154,16 @@
 
     renderFlowGraph(cur, shellState);
     renderStageProjects(cur);
+    renderContextStrip(cur, false);
 
     $('stage-reply-box').textContent = replyText;
     renderHudStream(replyText, shellState);
     renderTraceItems($('stage-trace-list'), 10, true, true);
 
-    if (shellState === 'running') {
+    if (isDsh) {
+      stagePrimaryBtn.textContent = '退出 DSH 接管 · 恢复 Codex';
+      stagePrimaryBtn.classList.remove('danger');
+    } else if (shellState === 'running') {
       stagePrimaryBtn.textContent = '■ 紧急中断并暂停 Codex 介入';
       stagePrimaryBtn.classList.add('danger');
     } else if (shellState === 'unknown') {
@@ -1827,17 +2179,18 @@
   function renderCollab() {
     const cur = currentThread();
     if (cur) state.selectedThreadId = cur.thread_id;
+    const isDsh = state.engine === 'deepseek';
 
     let shellState = 'idle';
-    let label = '待命 · 静候委托';
-    let hint = '待命';
-    if (state.paused) {
+    let label = isDsh ? 'DSH 接管 · Codex 已保额' : '待命 · 静候委托';
+    let hint = isDsh ? 'DSH 待命' : '待命';
+    if (!isDsh && state.paused) {
       shellState = 'paused';
       label = '已暂停 · 仅监听配置';
       hint = '已暂停';
     } else if (cur && (cur.state === 'running' || cur.state === 'starting' || cur.state === 'interrupting')) {
       shellState = 'running';
-      label = state.liveStageDetail ? ('← ' + state.liveStageDetail) : '← 协作者 · 执行中';
+      label = state.liveStageDetail ? ('← ' + state.liveStageDetail) : (isDsh ? '← DeepSeek · 执行中' : '← 协作者 · 执行中');
       hint = '执行中';
     } else if (cur && cur.state === 'outcome_unknown') {
       shellState = 'unknown';
@@ -1845,7 +2198,7 @@
       hint = '待核查';
     } else if (cur && cur.state === 'failed') {
       shellState = 'error';
-      label = '上次轮次失败';
+      label = isDsh ? 'DSH 上次执行异常' : '上次轮次失败';
       hint = '失败';
     }
 
@@ -1872,7 +2225,7 @@
         o.textContent = '[' + t.state + '] ' + (t.title || t.thread_id.slice(0, 10));
         sel.appendChild(o);
       });
-      sel.value = cur.thread_id;
+      if (cur) sel.value = cur.thread_id;
     }
 
     $('collab-thread-id').textContent = cur ? cur.thread_id.slice(0, 12) : 'NONE';
@@ -1953,7 +2306,7 @@
     state.editingProfileId = cur.id;
     sel.value = cur.id;
 
-    const builtin = cur.id === WORK_PROFILE_ID;
+    const builtin = isBuiltinProfile(cur.id);
     $('prof-builtin-badge').classList.toggle('hidden', !builtin);
     $('prof-default-enabled').checked = Boolean(ps.enabled);
     $('prof-name').value = cur.name;
@@ -2008,7 +2361,26 @@
     ncProf.value = state.profilesSettings.profiles.some((p) => p.id === oldProf)
       ? oldProf
       : (state.profilesSettings.selected || (state.profilesSettings.profiles[0] && state.profilesSettings.profiles[0].id) || '');
+    syncNewChatSandbox();
   }
+
+  function syncNewChatSandbox() {
+    const control = $('nc-sandbox');
+    if (!control) return;
+    const profile = state.profilesSettings.profiles.find((p) => p.id === $('nc-profile').value);
+    const workOrigin = $('nc-work-origin');
+    if (profile && profile.id === AUDIT_PROFILE_ID) {
+      if (!control.disabled) state.savedNcSandbox = control.value;
+      control.value = 'read-only';
+      control.disabled = true;
+      if (workOrigin) { workOrigin.checked = false; workOrigin.disabled = true; }
+    } else {
+      if (control.disabled) control.value = state.savedNcSandbox ?? '';
+      control.disabled = false;
+      if (workOrigin) workOrigin.disabled = false;
+    }
+  }
+  $('nc-profile').addEventListener('change', syncNewChatSandbox);
 
   // Render View 4: Mode Panel
   function renderModePanel() {
@@ -2076,11 +2448,23 @@
   }
 
   // Bootstrap & SSE
-  async function loadBootstrap(silent) {
+  async function performBootstrap(silent) {
     const data = await api('GET', '/api/bootstrap');
+    const startedAt = Number(data.server_started_at) || 0;
+    const nextSeq = Number(data.latest_event_seq) || 0;
+    if (startedAt && state.serverStartedAt && startedAt !== state.serverStartedAt) {
+      state.lastSeq = nextSeq;
+    } else {
+      state.lastSeq = Math.max(state.lastSeq, nextSeq);
+    }
+    if (startedAt) state.serverStartedAt = startedAt;
     if (data.accent_color) applyWindowsAccent(data.accent_color);
     state.paused = Boolean(data.paused);
     state.backendRunning = Boolean(data.backend_running);
+    state.dshState = data.dsh_state || null;
+    if (data.engine_config) {
+      applyEngineState(data.engine_config.engine, data.engine_config.dshTheme);
+    }
     state.projects = data.projects || [];
     state.profilesSettings = data.profiles_settings || state.profilesSettings;
     state.modeConfig = data.mode_config || state.modeConfig;
@@ -2096,6 +2480,9 @@
     });
     state.artifacts = Array.from(mergedArts.values()).sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0)).slice(0, 40);
     state.capture = data.capture || {};
+    if (data.context_state) {
+      state.contextState = data.context_state;
+    }
     renderAll();
     state.traces.forEach((tr) => {
       const trId = tr.id != null ? String(tr.id) : (String(tr.created_at || '') + '|' + String(tr.msg || ''));
@@ -2104,8 +2491,48 @@
     state.seenArtifactIds = new Set(state.artifacts.map((a) => a.id).filter(Boolean));
     state.tracesBootstrapped = true;
     if (!silent) {
-      setFoot(state.paused ? '已暂停介入 · 仅保留监听' : '通道已连接 · 就绪');
+      if (state.engine === 'deepseek') {
+        setFoot('DSH 应急接管中 · Codex 额度已封存');
+      } else {
+        setFoot(state.paused ? '已暂停介入 · 仅保留监听' : '通道已连接 · 就绪');
+      }
     }
+  }
+
+  let bootstrapPromise = null;
+  function loadBootstrap(silent) {
+    if (!bootstrapPromise) {
+      bootstrapPromise = performBootstrap(silent).finally(() => { bootstrapPromise = null; });
+    }
+    return bootstrapPromise;
+  }
+
+  let bootstrapTimer = null;
+  let bootstrapInFlight = false;
+  let bootstrapPending = false;
+  let bootstrapRetry = 0;
+  const bootstrapRetryDelays = [1500, 3000, 5000];
+  function scheduleBootstrap(delay = 150) {
+    bootstrapPending = true;
+    if (bootstrapTimer || bootstrapInFlight) return;
+    bootstrapTimer = setTimeout(async () => {
+      bootstrapTimer = null;
+      bootstrapPending = false;
+      bootstrapInFlight = true;
+      try {
+        if (bootstrapPromise) await bootstrapPromise.catch(() => {});
+        await loadBootstrap(true);
+        bootstrapRetry = 0;
+        delay = 150;
+      } catch (error) {
+        bootstrapPending = true;
+        setFoot('\u8fde\u63a5\u5931\u8d25\uff1a' + error.message, true);
+        delay = bootstrapRetryDelays[Math.min(bootstrapRetry++, bootstrapRetryDelays.length - 1)];
+      } finally {
+        bootstrapInFlight = false;
+        if (bootstrapPending) scheduleBootstrap(delay);
+      }
+    }, delay);
   }
 
   function startSse() {
@@ -2148,6 +2575,13 @@
                   $('stage-reply-box').textContent = state.streamBuffer[tid];
                   renderHudStream(state.streamBuffer[tid], 'running');
                 }
+              } else if ((evType === 'context_sync' || evType === 'context_read') && parsed.payload) {
+                state.contextState = { ...(state.contextState || {}), ...parsed.payload };
+                pulseSignal(evType === 'context_read' ? 2 : 3, 'forward');
+                renderContextStrip(currentThread(), true);
+                if (state.contextState.mode === 'reading' || state.contextState.mode === 'mount' || state.contextState.mode === 'resume') {
+                  scheduleCtxSettle();
+                }
               } else if (evType === 'artifact_updated' && parsed.payload) {
                 const art = parsed.payload;
                 if (art.thread_id && state.surface === 'stage') state.selectedThreadId = art.thread_id;
@@ -2174,13 +2608,15 @@
                 } else if (evType === 'trace_added') {
                   pulseSignal(2, 'forward');
                 }
-                loadBootstrap(true).catch(() => {});
+                scheduleBootstrap();
               }
             } catch (_) {}
           }
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        scheduleBootstrap(300);
+      })
       .finally(() => setTimeout(startSse, 1500));
   }
 
@@ -2204,6 +2640,13 @@
     const found = state.projects.find((p) => p.id === state.stageProjectId);
     copyPathText(found && found.path);
   });
+  const ctxToggle = $('stage-ctx-toggle');
+  if (ctxToggle) {
+    ctxToggle.addEventListener('click', () => {
+      state.ctxOpen = !state.ctxOpen;
+      renderContextStrip(currentThread(), false);
+    });
+  }
 
   // Tactical Camera Controls + Mouse Drag Panning
   $('btn-cam-auto').addEventListener('click', () => {
@@ -2256,7 +2699,12 @@
     const cur = currentThread();
     const shellState = win.dataset.state;
     try {
-      if (shellState === 'running') {
+      if (state.engine === 'deepseek') {
+        const res = await api('POST', '/api/engine', { engine: 'codex', dshTheme: state.dshTheme });
+        state.paused = Boolean(res.paused);
+        applyEngineState(res.engine_config.engine, res.engine_config.dshTheme);
+        setFoot('已退出 DSH 接管 · 恢复 Codex 副手通道');
+      } else if (shellState === 'running') {
         await api('POST', '/api/estop', {});
         stopSignalImmediate();
         setFoot('已紧急中断并暂停 Codex 介入');
@@ -2353,7 +2801,7 @@
 
   $('prof-del').addEventListener('click', async () => {
     const curId = state.editingProfileId;
-    if (curId === WORK_PROFILE_ID) return;
+    if (isBuiltinProfile(curId)) return;
     const nextProfiles = state.profilesSettings.profiles.filter((p) => p.id !== curId);
     if (!nextProfiles.length) { setFoot('至少保留一个方案', true); return; }
     const nextSelected = state.profilesSettings.selected === curId ? nextProfiles[0].id : state.profilesSettings.selected;
@@ -2403,7 +2851,7 @@
         const cur = state.profilesSettings.profiles.find((p) => p.id === state.editingProfileId);
         if (!cur) return;
         let updated = cur;
-        if (cur.id !== WORK_PROFILE_ID) {
+        if (!isBuiltinProfile(cur.id)) {
           updated = {
             ...cur,
             name: $('prof-name').value.trim() || '未命名方案',
@@ -2425,13 +2873,14 @@
         });
         renderAll();
         $('nc-profile').value = state.profilesSettings.selected;
+        syncNewChatSandbox();
         setFoot('已保存并同步至 profiles.json');
       } else if (state.activeView === 'newchat') {
         const project = $('nc-project').value;
         const profile_id = $('nc-profile').value;
         const prompt = $('nc-prompt').value.trim();
-        const sandbox = $('nc-sandbox').value || undefined;
-        const origin = $('nc-work-origin').checked ? 'work' : 'codex';
+        const sandbox = profile_id === AUDIT_PROFILE_ID ? 'read-only' : ($('nc-sandbox').value || undefined);
+        const origin = profile_id === AUDIT_PROFILE_ID ? 'codex' : ($('nc-work-origin').checked ? 'work' : 'codex');
         if (!project) throw new Error('请先登记并选择目标项目');
         if (!prompt) throw new Error('请输入首条任务指令');
         setFoot('正在发起无头副手线程…');
@@ -2482,7 +2931,16 @@
   // Init on Rose-Magenta Industrial Telemetry Stage
   initTelemetryBars();
   setSurface('stage');
-  loadBootstrap()
-    .then(() => startSse())
-    .catch((e) => setFoot('连接失败：' + e.message, true));
+  let initialRetry = 0;
+  async function startInitialBootstrap() {
+    try {
+      await loadBootstrap();
+      startSse();
+    } catch (error) {
+      setFoot('\u8fde\u63a5\u5931\u8d25\uff1a' + error.message, true);
+      const delay = bootstrapRetryDelays[Math.min(initialRetry++, bootstrapRetryDelays.length - 1)];
+      setTimeout(startInitialBootstrap, delay);
+    }
+  }
+  startInitialBootstrap();
 })();

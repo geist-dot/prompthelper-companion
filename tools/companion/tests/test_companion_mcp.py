@@ -43,6 +43,7 @@ class CompanionMcpTests(unittest.TestCase):
         env["PROMPT_HELPER_PROXY_EXE"] = str(PROXY_EXE)
         env["PROMPT_HELPER_REAL_CODEX"] = str(self.fake_exe)
         env["PYTHONUTF8"] = "1"
+        env["PROMPT_HELPER_COMPANION_PORT"] = "0"
 
         proc = subprocess.Popen(
             [sys.executable, "-B", str(COMPANION_DIR / "companion_mcp.py")],
@@ -78,7 +79,7 @@ class CompanionMcpTests(unittest.TestCase):
 
             tools_resp = rpc("tools/list")
             tool_names = [t["name"] for t in tools_resp["result"]["tools"]]
-            self.assertEqual(len(tool_names), 14)
+            self.assertEqual(len(tool_names), 16)
             self.assertIn("codex_list_capabilities", tool_names)
             self.assertIn("codex_start_thread", tool_names)
             self.assertIn("codex_continue_thread", tool_names)
@@ -96,6 +97,55 @@ class CompanionMcpTests(unittest.TestCase):
 
             profs = call_tool("codex_list_profiles")
             self.assertTrue(any(p["id"] == "builtin-work" for p in profs["profiles"]))
+
+            self.assertTrue(any(p["id"] == "builtin-audit" for p in profs["profiles"]))
+            for name, arguments in [("codex_upsert_profile", {"id": "builtin-audit", "name": "attempt"}), ("codex_delete_profile", {"profile_id": "builtin-audit"})]:
+                response = rpc("tools/call", {"name": name, "arguments": arguments})
+                self.assertTrue(response["result"].get("isError"), response)
+
+            rejected = rpc("tools/call", {"name": "codex_start_thread", "arguments": {"project": proj_id, "profile_id": "builtin-audit", "sandbox": "workspace-write", "prompt": "audit"}})
+            self.assertTrue(rejected["result"].get("isError"), rejected)
+
+            # Agreement gates thread creation and carries the plan across implementation and audit.
+            aligned = call_tool("codex_align_start", {"project": str(proj_dir), "topic": "handoff test"})["alignment"]
+            aid = aligned["task_id"]
+            rejected = rpc("tools/call", {"name": "codex_start_thread", "arguments": {"project": proj_id, "prompt": "early", "align_task_id": aid}})
+            self.assertTrue(rejected["result"].get("isError"))
+            def action(act, **fields):
+                return call_tool("codex_align_action", {"task_id": aid, "action": act, **fields})["alignment"]
+            action("draft", side="antigravity", body="draft a")
+            action("draft", side="codex", body="draft b")
+            proposed = action("propose", side="antigravity", plan="SIGNED PLAN", first_owner="codex")
+            action("agree", side="codex", plan_hash=proposed["plan_hash"])
+            wrong = self.tmp / "wrong-project"
+            wrong.mkdir(exist_ok=True)
+            rejected = rpc("tools/call", {"name": "codex_start_thread", "arguments": {"project": str(wrong), "prompt": "wrong", "align_task_id": aid}})
+            self.assertTrue(rejected["result"].get("isError"))
+            execution = call_tool("codex_start_thread", {"project": proj_id, "prompt": "implement", "align_task_id": aid})
+            self.assertIn("SIGNED PLAN", execution["reply"])
+            self.assertEqual(action("status")["phase"], "executing")
+            execution2 = call_tool("codex_start_thread", {"project": proj_id, "prompt": "implement again", "align_task_id": aid})
+            handed = action("handoff", side="codex", summary="BATON SUMMARY", touched_files=["a.py"], verification="checked")
+            self.assertTrue(handed["batons"][-1]["snapshot_baseline"])
+            audit = call_tool("codex_start_thread", {"project": proj_id, "profile_id": "builtin-audit", "prompt": "review", "align_task_id": aid})
+            self.assertIn("SIGNED PLAN", audit["reply"])
+            self.assertIn("BATON SUMMARY", audit["reply"])
+            self.assertIn("Unverified Builder Handoff Claims", audit["reply"])
+            self.assertEqual(action("status")["phase"], "audit_pending")
+            implementation_tid = execution["thread"]["thread_id"]
+            locked = rpc("tools/call", {"name": "codex_continue_thread", "arguments": {"thread_id": implementation_tid, "prompt": "blocked"}})
+            self.assertTrue(locked["result"].get("isError"))
+            locked2 = rpc("tools/call", {"name": "codex_continue_thread", "arguments": {"thread_id": execution2["thread"]["thread_id"], "prompt": "blocked"}})
+            self.assertTrue(locked2["result"].get("isError"))
+            self.assertEqual(action("settle", verdict="FAIL", summary="rework", thread_id=audit["thread"]["thread_id"])["phase"], "executing")
+            rejected = rpc("tools/call", {"name": "codex_align_action", "arguments": {"task_id": aid, "action": "settle", "verdict": "PASS", "summary": "too early", "thread_id": audit["thread"]["thread_id"]}})
+            self.assertTrue(rejected["result"].get("isError"))
+            call_tool("codex_continue_thread", {"thread_id": implementation_tid, "prompt": "rework"})
+            audit2 = call_tool("codex_start_thread", {"project": proj_id, "profile_id": "builtin-audit", "prompt": "review again", "align_task_id": aid})
+            self.assertNotEqual(audit["thread"]["thread_id"], audit2["thread"]["thread_id"])
+            self.assertEqual(action("settle", verdict="PASS", summary="accepted", thread_id=audit2["thread"]["thread_id"])["phase"], "settled")
+            locked = rpc("tools/call", {"name": "codex_continue_thread", "arguments": {"thread_id": implementation_tid, "prompt": "blocked"}})
+            self.assertTrue(locked["result"].get("isError"))
 
             # Upsert a custom profile via MCP and verify persistence
             upserted = call_tool("codex_upsert_profile", {

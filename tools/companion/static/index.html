@@ -4,20 +4,48 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="companion-token" content="__COMPANION_TOKEN__" />
+  <meta name="theme-color" content="#0d0d0f" id="meta-theme-color" />
   <title>Codex 副手 · PromptHelper Companion</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23111113'/%3E%3Ccircle cx='8' cy='8' r='3.5' fill='%23EA005E'/%3E%3C/svg%3E" />
+  <link id="dynamic-favicon" rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23111113'/%3E%3Ccircle cx='8' cy='8' r='3.5' fill='%23EA005E'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <aside class="companion-shell" id="companion-win" data-surface="stage" data-layout="compact" data-state="idle" data-stage="idle" data-has-task="false" aria-label="Codex 副手侧栏">
-    <!-- Compact Header -->
-    <header class="win-chrome">
+  <aside class="companion-shell" id="companion-win" data-surface="stage" data-layout="compact" data-state="idle" data-stage="idle" data-has-task="false" data-engine="codex" data-dsh-theme="amber" aria-label="Codex 副手侧栏">
+    <!-- Own Custom Frameless Titlebar (Independent of Windows System Accent Color) -->
+    <div class="app-titlebar" id="app-titlebar">
+      <div class="titlebar-drag" id="titlebar-drag" title="拖拽移动窗口 · 双击最大化/还原">
+        <span class="titlebar-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="13" height="13"><rect width="16" height="16" rx="3" class="tb-icon-bg"/><circle cx="8" cy="8" r="3.6" class="tb-icon-dot"/></svg>
+        </span>
+        <span class="titlebar-name" id="titlebar-app-name">PromptHelper</span>
+        <span class="titlebar-sep" aria-hidden="true">/</span>
+        <span class="titlebar-mode-pill" id="titlebar-mode-pill">CODEX</span>
+        <span class="titlebar-dsh-note" id="titlebar-dsh-note">保额封存 · 仅 FLOW/日志</span>
+      </div>
+      <div class="titlebar-controls" aria-label="窗口控制">
+        <button class="tb-win-btn" id="win-btn-min" type="button" title="最小化" aria-label="最小化">
+          <svg viewBox="0 0 12 12" width="10" height="10"><path d="M2 6h8" stroke="currentColor" stroke-width="1.2" stroke-linecap="square"/></svg>
+        </button>
+        <button class="tb-win-btn" id="win-btn-max" type="button" title="最大化 / 还原" aria-label="最大化或还原">
+          <svg viewBox="0 0 12 12" width="10" height="10"><rect x="2.2" y="2.2" width="7.6" height="7.6" fill="none" stroke="currentColor" stroke-width="1.15"/></svg>
+        </button>
+        <button class="tb-win-btn close" id="win-btn-close" type="button" title="关闭窗口" aria-label="关闭窗口">
+          <svg viewBox="0 0 12 12" width="10" height="10"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.25" stroke-linecap="square"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Custom Chromatic Header (Synced with Mode Theme) -->
+    <header class="win-chrome" id="win-chrome">
       <div class="presence-cluster">
         <span class="presence-dot" aria-hidden="true"></span>
         <span class="presence-title" id="chrome-title">CODEX</span>
         <span class="presence-sub" id="presence-state-label">待命 · 静候委托</span>
       </div>
       <div class="chrome-actions">
+        <button class="chrome-btn engine-switch-btn" id="btn-engine-toggle" type="button" title="切换 DeepSeek Harness 应急接管模式（自动封存 Codex 额度）" aria-pressed="false">
+          <span class="engine-dot" aria-hidden="true"></span><span id="engine-toggle-label">DSH</span>
+        </button>
         <button class="chrome-btn layout-switch-btn" id="btn-window-mode" type="button" title="切换宽画布 / 紧凑侧栏">展开</button>
         <button class="chrome-btn dev-switch-btn" id="btn-surface-toggle" type="button" title="切换开发者控制台 / 主仪态屏">
           <span class="dev-dot" aria-hidden="true"></span><span id="surface-toggle-label">开发者</span>
@@ -35,11 +63,19 @@
          SURFACE 1: STAGE (终末地 / 莱茵生命 宽窄双态 · 战术镜头与分镜主屏)
          ============================================================ -->
     <div class="surface-stage" id="surface-stage">
+      <!-- Single Full-Surface Physical Cover Sheet (一整张盖子: covers entire stage in DSH mode; FLOW & PRTS punch cleanly above it) -->
+      <div class="dsh-cover-sheet" id="dsh-cover-sheet" aria-hidden="true">
+        <span class="dsh-cover-corner tl"></span>
+        <span class="dsh-cover-corner tr"></span>
+        <span class="dsh-cover-corner bl"></span>
+        <span class="dsh-cover-corner br"></span>
+        <span class="dsh-cover-watermark">DSH // AUXILIARY COVER PLATE</span>
+      </div>
       <div class="stage-scroll">
         <!-- 1. Editorial Header (Full Standby Card when idle; Razor-Thin Tactical HUD Bar when task active) -->
         <section class="ef-hero" id="stage-hero" aria-label="实时协作遥测">
           <div class="ef-hatch-strip">
-            <span class="ef-brand-tag">ENDFIELD // CDX</span>
+            <span class="ef-brand-tag" id="stage-brand-tag">ENDFIELD // CDX</span>
             <span class="ef-hud-compact-title" id="stage-hud-inline-title"></span>
             <div class="ef-hatch-right">
               <span class="ef-hud-inline-metrics" id="stage-hud-inline-metrics"></span>
@@ -62,10 +98,15 @@
             <div class="ef-headline" id="stage-task-text">[ 静候 Antigravity 派发委托 ]</div>
             <div class="ef-subline" id="stage-live-detail">无头引擎就绪 · 等待任务信号接入</div>
 
-            <div class="ef-meta-tags">
-              <span class="ef-tag accent" id="stage-pill-profile">—</span>
-              <span class="ef-tag" id="stage-pill-sandbox">workspace-write</span>
-              <span class="ef-tag dim" id="stage-thread-id">NONE</span>
+            <div class="ef-veil-host ef-meta-veil-host">
+              <div class="ef-meta-tags">
+                <span class="ef-tag accent" id="stage-pill-profile">—</span>
+                <span class="ef-tag" id="stage-pill-sandbox">workspace-write</span>
+                <span class="ef-tag dim" id="stage-thread-id">NONE</span>
+              </div>
+              <div class="ef-veil ef-veil-slim" aria-hidden="true">
+                <span class="ef-veil-stamp" id="dsh-meta-veil-stamp">SEALED // DSH-SDK · PROFILE LOCKED</span>
+              </div>
             </div>
           </div>
 
@@ -75,11 +116,36 @@
           </div>
         </section>
 
-        <!-- 2. Ultra-Slim 1-Row Project Path Strip (Title + Chips + Copy Button) -->
-        <section class="ef-proj-strip" aria-label="项目路径快取">
+        <!-- 2. Ultra-Slim 1-Row Project Path Strip (Title + Chips + Copy Button; Physically Veiled in DSH Mode) -->
+        <section class="ef-proj-strip ef-veil-host" id="stage-proj-strip" aria-label="项目路径快取">
           <span class="ef-proj-title"><span class="ef-diamond muted">◆</span>PROJ</span>
           <div class="st-proj-chips" id="stage-proj-chips" role="listbox" aria-label="选择项目"></div>
           <button class="ef-copy-btn" id="stage-btn-copy-path" type="button">复制路径</button>
+          <div class="ef-veil" aria-hidden="true">
+            <span class="ef-veil-stamp" id="dsh-proj-veil-stamp">LOCKED // CWD BY ANTIGRAVITY</span>
+          </div>
+        </section>
+
+        <!-- 2.5. Project Context Hydration & Live Read Telemetry Strip -->
+        <section class="ef-ctx-strip" id="stage-ctx-strip" data-ctx-mode="standby" data-ctx-open="false" aria-label="项目上下文读取遥测">
+          <div class="ef-ctx-scanline" aria-hidden="true"></div>
+          <button class="ef-ctx-head" id="stage-ctx-toggle" type="button" aria-expanded="false" title="点击展开 / 收起已读取的项目上下文文件">
+            <span class="ef-ctx-left">
+              <span class="ef-ctx-dot" aria-hidden="true"></span>
+              <span class="ef-ctx-label">CTX</span>
+              <span class="ef-ctx-phase" id="stage-ctx-phase">STANDBY</span>
+              <span class="ef-ctx-target" id="stage-ctx-target">等待接入项目上下文</span>
+            </span>
+            <span class="ef-ctx-right">
+              <span class="ef-ctx-branch" id="stage-ctx-branch" hidden></span>
+              <span class="ef-ctx-count" id="stage-ctx-count">0 FILE</span>
+              <span class="ef-ctx-caret" aria-hidden="true">▸</span>
+            </span>
+          </button>
+          <div class="ef-ctx-drawer" id="stage-ctx-drawer" hidden>
+            <div class="ef-ctx-meta" id="stage-ctx-meta"></div>
+            <div class="ef-ctx-files" id="stage-ctx-files"></div>
+          </div>
         </section>
 
         <!-- 3. UNDISPUTED HERO: Panoramic Endfield FLOW Canvas with Virtual Tactical Camera -->

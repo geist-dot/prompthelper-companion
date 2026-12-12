@@ -1,5 +1,5 @@
 import { createPromptRuntime } from './runtime';
-import { WORK_PROFILE_ID, freshProfile, type PromptProfile, type Choice } from './policy';
+import { isBuiltinProfileId, freshProfile, type PromptProfile, type Choice } from './policy';
 import { mountNewChat } from './new-chat-panel';
 import { panelStyles } from './panel-styles';
 import { PanelCoordinator, asciiMorph, bindInteractiveRail } from './ui-kit';
@@ -240,7 +240,7 @@ export function mountPromptProfiles(): void {
     nontechnical.value = draft.nontechnical;
     writing.value = draft.writing;
     enabled.checked = runtime.controller.settings.enabled;
-    const builtin = draft.id === WORK_PROFILE_ID;
+    const builtin = isBuiltinProfileId(draft.id);
     builtinBadge.classList.toggle('hidden', !builtin);
     for (const field of [name, baseMode, devMode, nontechnical, writing, workOrigin]) {
       field.disabled = builtin;
@@ -271,7 +271,7 @@ export function mountPromptProfiles(): void {
   };
 
   const read = (): PromptProfile =>
-    draft.id === WORK_PROFILE_ID
+    isBuiltinProfileId(draft.id)
       ? draft
       : {
           ...draft,

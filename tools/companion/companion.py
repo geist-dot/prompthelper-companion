@@ -10,6 +10,8 @@ import secrets
 import signal
 import sys
 import time
+import tempfile
+import threading
 
 from companion_runner import CompanionRunner
 from companion_server import CompanionHTTPServer
@@ -49,78 +51,186 @@ def state_file_path(data_root: Path) -> Path:
     return data_root / "companion-runtime" / "server.json"
 
 
+def pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == 5
+        code = ctypes.c_ulong()
+        try:
+            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def healthy_server(data_root: Path, timeout: float = 0.8) -> dict | None:
+    try:
+        info = json.loads(state_file_path(data_root).read_text(encoding="utf-8"))
+        if not pid_alive(int(info["pid"])):
+            return None
+        if os.path.normcase(str(Path(info["data_root"]).resolve())) != os.path.normcase(str(data_root.resolve())):
+            return None
+        conn = HTTPConnection("127.0.0.1", int(info["port"]), timeout=timeout)
+        try:
+            conn.request("GET", "/api/health", headers={"X-Companion-Token": info["token"]})
+            response = conn.getresponse()
+            if response.status == 200 and json.loads(response.read()).get("ok"):
+                return info
+        finally:
+            conn.close()
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+class InstanceLock:
+    def __init__(self, data_root: Path):
+        path = state_file_path(data_root).with_name("server.lock")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.file = open(path, "a+b")
+        if self.file.seek(0, os.SEEK_END) == 0:
+            self.file.write(b"0")
+            self.file.flush()
+
+    def acquire(self) -> bool:
+        try:
+            self.file.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
+
+    def close(self) -> None:
+        self.file.close()
+
+
+def atomic_write_state(path: Path, info: dict) -> None:
+    fd, name = tempfile.mkstemp(prefix="server-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(info, f, ensure_ascii=True, indent=2)
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     data_root = Path(args.data_root).resolve() if args.data_root else default_data_root()
-    proxy_exe = Path(args.proxy_exe).resolve() if args.proxy_exe else default_proxy_exe(data_root)
-    codex_home = Path(args.codex_home).resolve() if args.codex_home else None
-    default_static = Path(__file__).resolve().parent / "static"
-    static_dir = Path(args.static_dir).resolve() if args.static_dir else (default_static if default_static.exists() else None)
-
-    store = CompanionStore(data_root, codex_home=codex_home)
-    recovered = store.recover_incomplete_threads()
-    runner = CompanionRunner(
-        store,
-        proxy_exe=proxy_exe,
-        real_codex_exe=args.real_codex,
-        codex_home=codex_home,
-    )
-    token = args.token or secrets.token_urlsafe(24)
-    try:
-        server = CompanionHTTPServer(
-            ("127.0.0.1", args.port),
-            store,
-            runner,
-            token=token,
-            static_dir=static_dir,
-        )
-    except OSError:
-        if args.port == 0:
-            raise
-        server = CompanionHTTPServer(
-            ("127.0.0.1", 0),
-            store,
-            runner,
-            token=token,
-            static_dir=static_dir,
-        )
+    # The lock owns recovery, binding and state publication for this data root.
+    lock = InstanceLock(data_root)
+    server: CompanionHTTPServer | None = None
+    runner: CompanionRunner | None = None
     sf = state_file_path(data_root)
-    sf.parent.mkdir(parents=True, exist_ok=True)
-    info = {
-        "host": "127.0.0.1",
-        "port": server.server_port,
-        "pid": os.getpid(),
-        "token": token,
-        "data_root": str(data_root),
-        "started_at": time.time(),
-        "recovered_threads": recovered,
-    }
-    sf.write_text(json.dumps(info, ensure_ascii=True, indent=2), encoding="utf-8")
-
-    def handle_sig(_signum, _frame):
-        server.shutdown_event.set()
-        server.shutdown()
-
-    signal.signal(signal.SIGINT, handle_sig)
-    if hasattr(signal, "SIGTERM"):
-        signal.signal(signal.SIGTERM, handle_sig)
-
-    if sys.stdout is not None:
-        try:
-            print(json.dumps({"listening": f"http://127.0.0.1:{server.server_port}", "pid": os.getpid(), "data_root": str(data_root)}, ensure_ascii=False), flush=True)
-        except OSError:
-            pass
     try:
+        deadline = time.monotonic() + 12.0
+        while not lock.acquire():
+            if healthy_server(data_root):
+                return 0
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Companion instance lock is held but service did not become healthy")
+            time.sleep(0.1)
+        if healthy_server(data_root):
+            return 0
+        proxy_exe = Path(args.proxy_exe).resolve() if args.proxy_exe else default_proxy_exe(data_root)
+        codex_home = Path(args.codex_home).resolve() if args.codex_home else None
+        default_static = Path(__file__).resolve().parent / "static"
+        static_dir = Path(args.static_dir).resolve() if args.static_dir else (default_static if default_static.exists() else None)
+
+        store = CompanionStore(data_root, codex_home=codex_home)
+        recovered = store.recover_incomplete_threads()
+        runner = CompanionRunner(
+            store,
+            proxy_exe=proxy_exe,
+            real_codex_exe=args.real_codex,
+            codex_home=codex_home,
+        )
+        token = args.token or secrets.token_urlsafe(24)
+        try:
+            server = CompanionHTTPServer(
+                ("127.0.0.1", args.port),
+                store,
+                runner,
+                token=token,
+                static_dir=static_dir,
+            )
+        except OSError:
+            if args.port == 0:
+                raise
+            server = CompanionHTTPServer(
+                ("127.0.0.1", 0),
+                store,
+                runner,
+                token=token,
+                static_dir=static_dir,
+            )
+        sf.parent.mkdir(parents=True, exist_ok=True)
+        info = {
+            "host": "127.0.0.1",
+            "port": server.server_port,
+            "pid": os.getpid(),
+            "token": token,
+            "data_root": str(data_root),
+            "started_at": time.time(),
+            "recovered_threads": recovered,
+        }
+        atomic_write_state(sf, info)
+
+        def handle_sig(_signum, _frame):
+            assert server is not None
+            server.shutdown_event.set()
+            threading.Thread(target=server.shutdown, daemon=True).start()
+
+        signal.signal(signal.SIGINT, handle_sig)
+        if hasattr(signal, "SIGTERM"):
+            signal.signal(signal.SIGTERM, handle_sig)
+        if hasattr(signal, "SIGBREAK"):
+            signal.signal(signal.SIGBREAK, handle_sig)
+
+        if sys.stdout is not None:
+            try:
+                print(json.dumps({"listening": f"http://127.0.0.1:{server.server_port}", "pid": os.getpid(), "data_root": str(data_root)}, ensure_ascii=False), flush=True)
+            except OSError:
+                pass
         server.serve_forever(poll_interval=0.25)
     finally:
-        server.server_close()
-        runner.close()
+        if server is not None:
+            try:
+                server.server_close()
+            except Exception:
+                pass
+        if runner is not None:
+            try:
+                runner.close()
+            except Exception:
+                pass
         try:
             if sf.exists():
                 existing = json.loads(sf.read_text(encoding="utf-8"))
                 if existing.get("pid") == os.getpid():
                     sf.unlink(missing_ok=True)
-        except OSError:
+        except (OSError, ValueError):
             pass
+        lock.close()
     return 0
 
 

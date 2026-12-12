@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+from collections import deque
+import copy
 import json
 import ntpath
 import re
@@ -14,10 +16,14 @@ from typing import Any
 from uuid import uuid4
 
 WORK_PROFILE_ID = "builtin-work"
+AUDIT_PROFILE_ID = "builtin-audit"
+BUILTIN_PROFILE_IDS = (WORK_PROFILE_ID, AUDIT_PROFILE_ID)
 VALID_SANDBOXES = ("read-only", "workspace-write", "danger-full-access")
 VALID_APPROVALS = ("never", "on-request")
 VALID_ORIGINS = ("native", "codex", "work")
 VALID_MODES = ("continuous", "group", "developer")
+VALID_ENGINES = ("codex", "deepseek")
+VALID_DSH_THEMES = ("amber", "cobalt", "slate")
 ACTIVE_THREAD_STATES = ("starting", "running", "interrupting")
 
 
@@ -27,6 +33,42 @@ def normalize_project_path(raw: str) -> str:
         raise ValueError("Project path is required")
     return str(Path(text).expanduser().resolve())
 
+
+
+def inspect_project_context(project_path: str) -> dict[str, Any]:
+    root = Path(project_path).expanduser().resolve()
+    branch = ""
+    try:
+        git_dir = root / ".git"
+        head = git_dir / "HEAD"
+        if not git_dir.is_symlink() and not head.is_symlink():
+            resolved_head = head.resolve()
+            if resolved_head.is_relative_to(root) and resolved_head.is_file():
+                value = resolved_head.read_text(encoding="utf-8").strip()
+                branch = value.removeprefix("ref: refs/heads/") if value.startswith("ref: refs/heads/") else (value[:8] if not value.startswith("ref:") else "")
+    except (OSError, UnicodeError, ValueError):
+        branch = ""
+    entries = []
+    count = 0
+    try:
+        with os.scandir(root) as scan:
+            for index, entry in enumerate(scan):
+                if index >= 200:
+                    break
+                if entry.name.startswith("."):
+                    continue
+                count += 1
+                if len(entries) < 6:
+                    entries.append(entry.name)
+    except OSError:
+        pass
+    return {"git_branch": branch, "top_entries": entries, "entry_count": count}
+
+
+def empty_context_state() -> dict[str, Any]:
+    return {"thread_id": "", "project_name": "", "project_path": "", "mode": "standby",
+            "git_branch": "", "profile_name": "", "top_entries": [], "entry_count": 0,
+            "files": [], "read_count": 0, "updated_at": 0}
 
 def default_mode_config() -> dict[str, Any]:
     return {
@@ -98,6 +140,10 @@ class CompanionStore:
         self.db_path = self.data_root / "companion.sqlite"
         self.lock = threading.RLock()
         self._event_cond = threading.Condition(self.lock)
+        self._events = deque(maxlen=300)
+        self._event_seq = 0
+        self.context_state = empty_context_state()
+        self._context_initialized = False
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
@@ -173,6 +219,9 @@ class CompanionStore:
             )
 
             db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM events")
+            db.execute("DELETE FROM traces WHERE seq NOT IN (SELECT seq FROM traces ORDER BY seq DESC LIMIT 200)")
+            db.execute("DELETE FROM artifacts WHERE id NOT IN (SELECT id FROM artifacts ORDER BY updated_at DESC, rowid DESC LIMIT 200)")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(artifacts)")}
             if "group_name" not in columns:
                 db.execute("ALTER TABLE artifacts ADD COLUMN group_name TEXT NOT NULL DEFAULT ''")
@@ -212,6 +261,16 @@ class CompanionStore:
             "writing": "native",
         }
 
+    def _builtin_audit_profile(self) -> dict[str, Any] | None:
+        text = self._read_json("native-blocks.json").get("auditBase")
+        if not isinstance(text, str) or not text:
+            return None
+        return {"id": AUDIT_PROFILE_ID, "name": "审查结算方案", "origin": "codex",
+                "base": {"mode": "replace", "text": text},
+                "developer": {"mode": "native", "text": ""},
+                "nontechnical": "native", "writing": "native",
+                "sandbox": "read-only", "approvalPolicy": "never"}
+
     def read_profiles_settings(self) -> dict[str, Any]:
         with self.lock:
             raw = self._read_json("profiles.json")
@@ -232,11 +291,14 @@ class CompanionStore:
                         }
                     ],
                 }
-            custom = [p for p in raw.get("profiles", []) if isinstance(p, dict) and p.get("id") != WORK_PROFILE_ID]
+            custom = [p for p in raw.get("profiles", []) if isinstance(p, dict) and p.get("id") not in BUILTIN_PROFILE_IDS]
             work = self._builtin_work_profile()
             profiles = list(custom)
             if work:
                 profiles.append(work)
+            audit = self._builtin_audit_profile()
+            if audit:
+                profiles.append(audit)
             selected = raw.get("selected")
             if not any(p.get("id") == selected for p in profiles) and profiles:
                 selected = profiles[0]["id"]
@@ -255,7 +317,7 @@ class CompanionStore:
             if not isinstance(settings.get("enabled"), bool):
                 raise ValueError("enabled must be boolean")
             raw_profiles = settings.get("profiles")
-            if not isinstance(raw_profiles, list) or not raw_profiles or len(raw_profiles) > 51:
+            if not isinstance(raw_profiles, list) or not raw_profiles or len(raw_profiles) > 52:
                 raise ValueError("Invalid profiles list")
             seen: set[str] = set()
             custom: list[dict[str, Any]] = []
@@ -264,13 +326,14 @@ class CompanionStore:
                 if cleaned["id"] in seen:
                     raise ValueError(f"Duplicate profile id: {cleaned['id']}")
                 seen.add(cleaned["id"])
-                if cleaned["id"] != WORK_PROFILE_ID:
+                if cleaned["id"] not in BUILTIN_PROFILE_IDS:
                     custom.append(cleaned)
             if len(custom) > 50:
                 raise ValueError("Too many custom profiles")
             selected = settings.get("selected")
             work = self._builtin_work_profile()
-            valid_ids = {p["id"] for p in custom} | ({WORK_PROFILE_ID} if work else set())
+            audit = self._builtin_audit_profile()
+            valid_ids = {p["id"] for p in custom} | ({WORK_PROFILE_ID} if work else set()) | ({AUDIT_PROFILE_ID} if audit else set())
             if selected not in valid_ids:
                 raise ValueError("Selected profile missing")
             to_save = {
@@ -361,6 +424,55 @@ class CompanionStore:
         self.set_setting("paused", bool(paused))
         self.emit("hub_status", {"paused": bool(paused)})
         return bool(paused)
+
+    def get_engine_config(self) -> dict[str, Any]:
+        raw = self.get_setting("engine_config", None)
+        if not isinstance(raw, dict):
+            return {"engine": "codex", "dshTheme": "amber"}
+        engine = raw.get("engine") if raw.get("engine") in VALID_ENGINES else "codex"
+        theme = raw.get("dshTheme") if raw.get("dshTheme") in VALID_DSH_THEMES else "amber"
+        return {"engine": engine, "dshTheme": theme}
+
+    def set_engine_config(self, engine: str | None = None, dsh_theme: str | None = None) -> dict[str, Any]:
+        cur = self.get_engine_config()
+        next_engine = cur["engine"] if engine is None else str(engine).strip().lower()
+        next_theme = cur["dshTheme"] if dsh_theme is None else str(dsh_theme).strip().lower()
+        if next_engine not in VALID_ENGINES:
+            raise ValueError(f"Invalid engine: {next_engine}")
+        if next_theme not in VALID_DSH_THEMES:
+            raise ValueError(f"Invalid dshTheme: {next_theme}")
+        cfg = {"engine": next_engine, "dshTheme": next_theme}
+        self.set_setting("engine_config", cfg)
+        self.emit("engine_updated", cfg)
+        return cfg
+
+    def get_dsh_state(self) -> dict[str, Any]:
+        raw = self.get_setting("dsh_state", None)
+        if not isinstance(raw, dict):
+            return {
+                "active": False,
+                "state": "idle",
+                "thread_id": "",
+                "session_id": "",
+                "job_id": "",
+                "cwd": "",
+                "model": "deepseek-flash",
+                "reasoning_effort": "high",
+                "prompt": "",
+                "final_text": "",
+                "error": "",
+                "event_count": 0,
+                "updated_at": 0,
+            }
+        return raw
+
+    def update_dsh_state(self, **patch: Any) -> dict[str, Any]:
+        cur = self.get_dsh_state()
+        cur.update({k: v for k, v in patch.items() if v is not None})
+        cur["updated_at"] = time.time()
+        self.set_setting("dsh_state", cur)
+        self.emit("dsh_status", cur)
+        return cur
 
     # ---------- Projects ----------
     def discover_codex_projects(self) -> list[dict[str, Any]]:
@@ -486,10 +598,63 @@ class CompanionStore:
             rows = db.execute("SELECT * FROM threads ORDER BY updated_at DESC LIMIT ?", (limit,)).fetchall()
             return [self._row_to_thread(r) for r in rows]  # type: ignore[misc]
 
+    def primary_thread(self) -> dict[str, Any] | None:
+        with self.lock, self._connect() as db:
+            row = db.execute("SELECT * FROM threads ORDER BY CASE WHEN state IN ('starting', 'running', 'interrupting') THEN 0 ELSE 1 END, updated_at DESC, rowid DESC LIMIT 1").fetchone()
+            return self._row_to_thread(row)
+
+    def count_threads(self) -> int:
+        with self.lock, self._connect() as db:
+            row = db.execute("SELECT COUNT(*) FROM threads").fetchone()
+            return int(row[0]) if row else 0
+
+    def get_context_state(self) -> dict[str, Any]:
+        with self.lock:
+            if not self._context_initialized:
+                self._context_initialized = True
+                thread = self.primary_thread()
+                if thread:
+                    self.set_context_state(thread_id=thread["thread_id"], project_path=thread["project_path"], profile_name=thread["profile_name"], mode="synced")
+                    artifacts = self.list_artifacts(limit=200, thread_id=thread["thread_id"])
+                    reads = [a for a in artifacts if a["kind"] == "file_read"]
+                    self.context_state["files"] = [{"path": a["detail"], "op": "read", "ts": a["updated_at"]} for a in reads]
+                    self.context_state["read_count"] = len(reads)
+            return copy.deepcopy(self.context_state)
+
+    def set_context_state(self, **patch: Any) -> dict[str, Any]:
+        with self.lock:
+            self._context_initialized = True
+            tid = patch.get("thread_id", self.context_state["thread_id"])
+            project = patch.get("project_path", self.context_state["project_path"])
+            if tid != self.context_state["thread_id"] or project != self.context_state["project_path"]:
+                self.context_state = empty_context_state()
+                if project:
+                    self.context_state.update(inspect_project_context(project))
+                    self.context_state["project_name"] = Path(project).name or project
+            self.context_state.update(patch)
+            self.context_state["updated_at"] = time.time()
+            return copy.deepcopy(self.context_state)
+
+    def record_context_files(self, thread_id: str, rel_paths: list[str], op: str = "read") -> dict[str, Any]:
+        with self.lock:
+            if self.context_state["thread_id"] != thread_id:
+                thread = self.get_thread(thread_id)
+                if not thread:
+                    return self.get_context_state()
+                self.set_context_state(thread_id=thread_id, project_path=thread["project_path"], profile_name=thread["profile_name"])
+            now = time.time()
+            for path in rel_paths:
+                self.context_state["files"].append({"path": str(path), "op": op, "ts": now})
+            self.context_state["files"] = self.context_state["files"][-200:]
+            if op == "read":
+                self.context_state["read_count"] += len(rel_paths)
+            self.context_state.update(mode="reading", updated_at=now)
+            return copy.deepcopy(self.context_state)
+
     def interruptible_thread_ids(self) -> list[str]:
         with self.lock, self._connect() as db:
             return [row[0] for row in db.execute(
-                "SELECT thread_id FROM threads WHERE state IN ('starting', 'running')"
+                "SELECT thread_id FROM threads WHERE state IN ('starting', 'running') AND thread_id NOT LIKE 'dsh-%'"
             )]
 
     def get_thread(self, thread_id: str) -> dict[str, Any] | None:
@@ -654,6 +819,7 @@ class CompanionStore:
                 "group_name=excluded.group_name, refs_json=excluded.refs_json, status=excluded.status, updated_at=excluded.updated_at",
                 (aid, thread_id, kind, clean_label, clean_detail, group_name, json.dumps(merged), status, created_at, now),
             )
+            db.execute("DELETE FROM artifacts WHERE id NOT IN (SELECT id FROM artifacts ORDER BY updated_at DESC, rowid DESC LIMIT 200)")
         rec = {
             "id": aid,
             "thread_id": thread_id,
@@ -697,6 +863,7 @@ class CompanionStore:
                 (thread_id, actor, msg, sub, now),
             )
             seq = cur.lastrowid
+            db.execute("DELETE FROM traces WHERE seq NOT IN (SELECT seq FROM traces ORDER BY seq DESC LIMIT 200)")
         entry = {"seq": seq, "thread_id": thread_id, "actor": actor, "msg": msg, "sub": sub, "created_at": now}
         self.emit("trace_added", entry)
         return entry
@@ -716,26 +883,19 @@ class CompanionStore:
             return [dict(r) for r in rows]
 
     def emit(self, event_type: str, payload: dict[str, Any]) -> int:
-        now = time.time()
-        with self._event_cond, self._connect() as db:
-            cur = db.execute(
-                "INSERT INTO events(type, payload_json, created_at) VALUES (?, ?, ?)",
-                (event_type, json.dumps(payload, ensure_ascii=False), now),
-            )
-            seq = int(cur.lastrowid)
+        with self._event_cond:
+            self._event_seq += 1
+            self._events.append({"seq": self._event_seq, "type": event_type, "payload": copy.deepcopy(payload), "created_at": time.time()})
             self._event_cond.notify_all()
-            return seq
+            return self._event_seq
+
+    def latest_event_seq(self) -> int:
+        with self.lock:
+            return self._event_seq
 
     def events_since(self, since_seq: int, limit: int = 100) -> list[dict[str, Any]]:
-        with self.lock, self._connect() as db:
-            rows = db.execute(
-                "SELECT seq, type, payload_json, created_at FROM events WHERE seq > ? ORDER BY seq ASC LIMIT ?",
-                (since_seq, limit),
-            ).fetchall()
-            return [
-                {"seq": r["seq"], "type": r["type"], "payload": json.loads(r["payload_json"]), "created_at": r["created_at"]}
-                for r in rows
-            ]
+        with self.lock:
+            return copy.deepcopy([event for event in self._events if event["seq"] > since_seq][:limit])
 
     def wait_for_events(self, since_seq: int, timeout: float = 20.0) -> list[dict[str, Any]]:
         deadline = time.monotonic() + timeout

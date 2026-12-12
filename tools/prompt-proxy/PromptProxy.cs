@@ -29,6 +29,8 @@ class PromptProxy {
   static Dictionary<string,object> Binding(string id){var p=Read(BindingName(id));return p.Count==0?null:p;}
   static T Locked<T>(Func<T> body){string key;using(var sha=SHA256.Create())key=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(Root.ToLowerInvariant()))).Replace("-","");using(var m=new Mutex(false,"Local\\PromptHelper-"+key)){bool held=false;try{try{held=m.WaitOne(10000);}catch(AbandonedMutexException){held=true;}if(!held)throw new IOException("Prompt settings are busy");return body();}finally{if(held)m.ReleaseMutex();}}}
   const string WorkProfileId="builtin-work";
+  const string AuditProfileId="builtin-audit";
+  static bool IsBuiltinId(string id){return id==WorkProfileId||id==AuditProfileId;}
   static Dictionary<string,object> WorkProfile(){
     string text=Str(Get(Read("native-blocks.json"),"workBase"));
     if(String.IsNullOrEmpty(text))throw new IOException("Built-in Work instructions are missing");
@@ -36,20 +38,25 @@ class PromptProxy {
       "base",Map("mode","replace","text",text),"developer",Map("mode","native","text",""),
       "nontechnical","native","writing","native");
   }
+  static Dictionary<string,object> AuditProfile(){
+    string text=Str(Get(Read("native-blocks.json"),"auditBase"));
+    if(String.IsNullOrEmpty(text))throw new IOException("Built-in Audit instructions are missing");
+    return Map("id",AuditProfileId,"name","审查结算方案","origin","codex", "base",Map("mode","replace","text",text),"developer",Map("mode","native","text",""),"nontechnical","native","writing","native","sandbox","read-only","approvalPolicy","never");
+  }
   static object[] CustomProfiles(Dictionary<string,object> s){
     var profiles=new List<object>();
-    foreach(var p in (object[])s["profiles"])if(Str(Get(Obj(p),"id"))!=WorkProfileId)profiles.Add(p);
+    foreach(var p in (object[])s["profiles"])if(!IsBuiltinId(Str(Get(Obj(p),"id"))))profiles.Add(p);
     return profiles.ToArray();
   }
   static Dictionary<string,object> Settings(){
     var s=Read("profiles.json");
     if(s.Count==0)s=Map("version",1,"enabled",false,"selected","default","profiles",new object[]{Map("id","default","name","自定义 / Custom","base",Map("mode","native","text",""),"developer",Map("mode","native","text",""),"nontechnical","native","writing","native")});
-    var profiles=new List<object>(CustomProfiles(s));profiles.Add(WorkProfile());s["profiles"]=profiles.ToArray();
+    var profiles=new List<object>(CustomProfiles(s));profiles.Add(WorkProfile());profiles.Add(AuditProfile());s["profiles"]=profiles.ToArray();
     s["bindings"]=new Dictionary<string,object>();return s;
   }
   static void Validate(Dictionary<string,object> s){
     if(s==null||!(Get(s,"enabled") is bool)||Convert.ToString(Get(s,"version"))!="1")throw new ArgumentException("Invalid settings");
-    var profiles=Get(s,"profiles") as object[];if(profiles==null||profiles.Length==0||profiles.Length>51)throw new ArgumentException("Invalid profile list");var ids=new HashSet<string>();bool selected=false;
+    var profiles=Get(s,"profiles") as object[];if(profiles==null||profiles.Length==0||profiles.Length>52)throw new ArgumentException("Invalid profile list");var ids=new HashSet<string>();bool selected=false;
     foreach(var v in profiles){var p=Obj(v);ValidateProfile(p);var id=Str(Get(p,"id"));if(!ids.Add(id))throw new ArgumentException("Duplicate profile ID");if(id==Str(Get(s,"selected")))selected=true;}if(!selected)throw new ArgumentException("Selected profile missing");
   }
   static void ValidateProfile(Dictionary<string,object> p){
@@ -70,6 +77,7 @@ class PromptProxy {
   }
   static Dictionary<string,object> Transform(Dictionary<string,object> args,Dictionary<string,object> p,bool resume){
     ValidateProfile(p);var next=new Dictionary<string,object>(args);var b=Obj(p["base"]);var d=Obj(p["developer"]);
+    if(Str(Get(p,"id"))==AuditProfileId){next["sandbox"]="read-only";next["approvalPolicy"]="never";}
     if(Str(b["mode"])=="replace")next["baseInstructions"]=b["text"];
     if(Str(d["mode"])=="replace")next["developerInstructions"]=d["text"];
     string nt=Str(p["nontechnical"]),wr=Str(p["writing"]);
@@ -98,7 +106,23 @@ class PromptProxy {
         if(Reservation!=null&&(DateTime.UtcNow-ReservedAt).TotalSeconds<60)throw new IOException("Another creation is in progress");
         var supplied=Obj(Get(Obj(Get(request,"params")),"profile"));
         Dictionary<string,object> profile;
-        if(supplied!=null){ValidateProfile(supplied);profile=Obj(Json().DeserializeObject(Json().Serialize(supplied)));}
+        if(supplied!=null){
+          ValidateProfile(supplied);
+          string id=Str(Get(supplied,"id"));
+          if(IsBuiltinId(id)){
+            var auth=id==WorkProfileId?WorkProfile():AuditProfile();
+            var suppliedBase=Obj(Get(supplied,"base"));var authBase=Obj(Get(auth,"base"));var developer=Obj(Get(supplied,"developer"));
+            bool modified=Str(Get(suppliedBase,"mode"))!="replace"||Str(Get(suppliedBase,"text"))!=Str(Get(authBase,"text"))||Str(Get(developer,"mode"))!="native"||Str(Get(developer,"text"))!=""||Str(Get(supplied,"nontechnical"))!="native"||Str(Get(supplied,"writing"))!="native";
+            if(id==AuditProfileId){
+              if(modified||(supplied.ContainsKey("origin")&&Str(Get(supplied,"origin"))!="codex")||(Get(supplied,"sandbox")!=null&&Str(Get(supplied,"sandbox"))!="read-only")||(Get(supplied,"approvalPolicy")!=null&&Str(Get(supplied,"approvalPolicy"))!="never"))throw new ArgumentException("Built-in Audit profile cannot be modified");
+            }else{
+              string origin=Str(Get(supplied,"origin"));
+              if(modified||(origin!="codex"&&origin!="work"))throw new ArgumentException("Built-in profile instructions cannot be modified");
+              auth["origin"]=origin;
+            }
+            profile=auth;
+          }else profile=Obj(Json().DeserializeObject(Json().Serialize(supplied)));
+        }
         else profile=Selected(Settings());
         if(profile==null)throw new ArgumentException("Enable a profile before reserving creation");
         var early=Obj(Get(Obj(Get(request,"params")),"earlyOrigin"));
@@ -120,7 +144,16 @@ class PromptProxy {
   }
   static string Incoming(string line){
     var req=Obj(Json().DeserializeObject(line));if(req==null)return line;if(Custom(req))return null;
-    string method=Str(Get(req,"method"));var args=Obj(Get(req,"params"));if(args==null||(method!="thread/start"&&method!="thread/resume"))return line;
+    string method=Str(Get(req,"method"));var args=Obj(Get(req,"params"));if(args==null)return line;
+    if(method=="turn/start"&&args.ContainsKey("threadId")){
+      var binding=Binding(Str(Get(args,"threadId")));
+      if(Str(Get(binding,"id"))==AuditProfileId){
+        var sandbox=Get(args,"sandbox");var approval=Get(args,"approvalPolicy");var policy=Get(args,"sandboxPolicy");
+        if((sandbox!=null&&!(sandbox is string&&Str(sandbox)=="")&&Str(sandbox)!="read-only")||(approval!=null&&!(approval is string&&Str(approval)=="")&&Str(approval)!="never")||(policy!=null&&!(policy is string&&Str(policy)=="")&&Str(Get(Obj(policy),"type"))!="readOnly"))throw new IOException("Audit thread is locked to read-only sandbox and never approval policy");
+      }
+      return line;
+    }
+    if(method!="thread/start"&&method!="thread/resume")return line;
     return Locked(()=>{
       var settings=Settings();Validate(settings);Dictionary<string,object> profile,earlyOrigin=null;
       if(method=="thread/start"){

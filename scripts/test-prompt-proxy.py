@@ -4,6 +4,9 @@ import json, os, pathlib, shutil, subprocess, tempfile, threading, queue, uuid
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 CSC=pathlib.Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 REAL=pathlib.Path(r'C:\Program Files\WindowsApps\OpenAI.Codex_26.1120.6357.0_x64__2p2nqsd0c76g0\app\resources\codex.exe')
+if not REAL.exists():
+ candidates=sorted(pathlib.Path(r'C:\Program Files\WindowsApps').glob('OpenAI.Codex_*_x64__2p2nqsd0c76g0/app/resources/codex.exe'),reverse=True)
+ if candidates: REAL=candidates[0]
 OUT=ROOT/'artifacts/prompt-proxy-test';OUT.mkdir(parents=True,exist_ok=True)
 subprocess.run([str(CSC),'/nologo','/codepage:65001','/target:exe','/r:System.Web.Extensions.dll','/out:'+str(OUT/'proxy.exe'),str(ROOT/'tools/prompt-proxy/PromptProxy.cs')],check=True)
 if os.environ.get('PROMPT_TEST_PACKAGED_PROXY'):
@@ -39,7 +42,26 @@ try:
  assert rpc.call('prompt-helper/ping')['transport']=='stdio-final';checks.append('proxy is identified on the actual stdio wire')
  original={'model':'fixture','developerInstructions':'<app-context>\n### Non-technical UI\nOld UI\n### Other\nKeep\n</app-context>','approvalPolicy':'never','sandbox':'danger-full-access','config':{'untouched':['a',1,True]}}
  assert rpc.call('thread/start',original)['request']==original;checks.append('disabled passes native request unchanged')
- work=next(p for p in rpc.call('prompt-helper/settings.read')['profiles'] if p['id']=='builtin-work')
+ settings0=rpc.call('prompt-helper/settings.read')
+ audit=next(p for p in settings0['profiles'] if p['id']=='builtin-audit')
+ audit_base=json.loads((data/'native-blocks.json').read_text(encoding='utf8'))['auditBase']
+ work=next(p for p in settings0['profiles'] if p['id']=='builtin-work')
+ for profile, error in [(dict(audit,base=dict(audit['base'],text='tampered')), 'Built-in Audit profile cannot be modified'), (dict(audit,origin='work'), 'Built-in Audit profile cannot be modified'), (dict(audit,sandbox='workspace-write'), 'Built-in Audit profile cannot be modified'), (dict(audit,approvalPolicy='on-request'), 'Built-in Audit profile cannot be modified'), (dict(work,base=dict(work['base'],text='tampered')), 'Built-in profile instructions cannot be modified')]:
+  try:rpc.call('prompt-helper/creation.reserve',{'profile':profile});raise AssertionError('tampered built-in profile accepted')
+  except RuntimeError as e:assert error in str(e)
+ checks.append('tampered built-in reservation profiles are rejected')
+ early={'before':{'present':False,'serviceName':None},'after':{'present':False,'serviceName':None}}
+ ticket=rpc.call('prompt-helper/creation.reserve',{'profile':audit,'earlyOrigin':early})['ticket']
+ ar=rpc.call('thread/start',dict(original,developerInstructions='<prompt-helper-reservation>'+ticket+'</prompt-helper-reservation>'))
+ atid=ar['thread']['id']
+ for wire in (ar['request'],rpc.call('thread/resume',{'threadId':atid,'sandbox':'workspace-write','approvalPolicy':'on-request'})['request']):
+  assert wire['baseInstructions']==audit_base and wire['sandbox']=='read-only' and wire['approvalPolicy']=='never'
+ for override in ({'sandbox':'workspace-write'},{'approvalPolicy':'on-request'},{'sandboxPolicy':{'type':'workspaceWrite'}}):
+  try:rpc.call('turn/start',dict(override,threadId=atid,input=[]));raise AssertionError('audit escalation forwarded')
+  except RuntimeError as e:assert 'Audit thread is locked to read-only sandbox and never approval policy' in str(e)
+ assert rpc.call('turn/start',{'threadId':atid,'sandboxPolicy':{'type':'readOnly'},'input':[]})['request']['threadId']==atid
+ checks.append('audit profile locks new and resumed threads and rejects turn escalation')
+ work=next(p for p in settings0['profiles'] if p['id']=='builtin-work')
  expected=json.loads((data/'native-blocks.json').read_text(encoding='utf8'))['workBase']
  for origin, service in [('codex', None), ('work', 'codex_work_desktop')]:
   early={'before':{'present':False,'serviceName':None},'after':{'present':service is not None,'serviceName':service}}

@@ -1,6 +1,8 @@
 import blocks from './native-blocks.json';
 
 export const WORK_PROFILE_ID = 'builtin-work';
+export const AUDIT_PROFILE_ID = 'builtin-audit';
+export const isBuiltinProfileId = (id: string): boolean => id === WORK_PROFILE_ID || id === AUDIT_PROFILE_ID;
 
 export type Choice = 'native'|'on'|'off';
 export type OriginChoice = 'native'|'codex'|'work';
@@ -25,7 +27,7 @@ export function validateProfile(p:any):asserts p is PromptProfile {
 export function parseSettings(text:string|null):PromptSettings {
   if(text===null)return freshSettings();
   const s=JSON.parse(text);
-  if(s?.version!==1||typeof s.enabled!=='boolean'||!Array.isArray(s.profiles)||!s.profiles.length||s.profiles.length>51||!s.bindings||typeof s.bindings!=='object'||Array.isArray(s.bindings))throw Error('指令方案存储格式无效 / Invalid prompt storage');
+  if(s?.version!==1||typeof s.enabled!=='boolean'||!Array.isArray(s.profiles)||!s.profiles.length||s.profiles.length>52||!s.bindings||typeof s.bindings!=='object'||Array.isArray(s.bindings))throw Error('指令方案存储格式无效 / Invalid prompt storage');
   s.profiles.forEach(validateProfile);
   if(new Set(s.profiles.map((p:PromptProfile)=>p.id)).size!==s.profiles.length||!s.profiles.some((p:PromptProfile)=>p.id===s.selected))throw Error('选中方案不存在或标识重复 / Invalid selection');
   for(const [id,p] of Object.entries(s.bindings)){if(!id||id.length>200)throw Error('Invalid binding');validateProfile(p);}

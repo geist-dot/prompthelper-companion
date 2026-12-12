@@ -190,6 +190,76 @@ try {
       await probe.close();
     }
   }
+  // Exercise the real UI scheduler with a synthetic burst and a slow bootstrap.
+  const burstPage = await browser.newPage();
+  await burstPage.addInitScript(() => {
+    const originalFetch = window.fetch.bind(window);
+    window.bootstrapCalls = 0;
+    window.sseUrl = '';
+    window.fetch = async (url, options) => {
+      if (String(url).startsWith('/api/events?')) {
+        window.sseUrl = String(url);
+        return new Response(new ReadableStream({ start(c) { window.eventController = c; } }), { status: 200 });
+      }
+      if (url === '/api/bootstrap') {
+        window.bootstrapCalls++;
+        const response = await originalFetch(url, options);
+        const data = await response.json();
+        if (window.bootstrapCalls > 1) await new Promise(r => setTimeout(r, 300));
+        return new Response(JSON.stringify({ ...data, latest_event_seq: 40000 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return originalFetch(url, options);
+    };
+  });
+  await burstPage.goto(url);
+  await burstPage.waitForFunction(() => window.eventController && window.sseUrl);
+  assert.match(await burstPage.evaluate(() => window.sseUrl), /since=40000$/);
+  await burstPage.evaluate(() => {
+    const enc = new TextEncoder();
+    for (let i = 1; i <= 100; i++) window.eventController.enqueue(enc.encode(`id: ${40000+i}\nevent: thread_updated\ndata: {"payload":{}}\n\n`));
+  });
+  await burstPage.waitForTimeout(1000);
+  assert.equal(await burstPage.evaluate(() => window.bootstrapCalls), 2, 'SSE burst must be coalesced');
+  await burstPage.close();
+
+  // Startup and event refresh must recover without another SSE event.
+  const recoveryPage = await browser.newPage();
+  await recoveryPage.addInitScript(() => {
+    const originalFetch = window.fetch.bind(window);
+    window.attempts = [];
+    window.sseAfterAttempt = 0;
+    window.fetch = async (url, options) => {
+      if (String(url).startsWith('/api/events?')) {
+        window.sseAfterAttempt = window.attempts.length;
+        return new Response(new ReadableStream({ start(c) { window.recoveryEvents = c; } }), { status: 200 });
+      }
+      if (url === '/api/bootstrap') {
+        window.attempts.push(Date.now());
+        const n = window.attempts.length;
+        if (n === 1 || n === 2 || n === 4) {
+          return new Response('{"error":"temporary"}', { status: 503, headers: { 'Content-Type': 'application/json' } });
+        }
+        const response = await originalFetch(url, options);
+        const data = await response.json();
+        if (n >= 5) data.threads = [{ thread_id: 'recovered', title: 'recovered snapshot', state: 'idle' }];
+        return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return originalFetch(url, options);
+    };
+  });
+  await recoveryPage.goto(url);
+  await recoveryPage.waitForFunction(() => window.recoveryEvents, null, { timeout: 8000 });
+  const startup = await recoveryPage.evaluate(() => ({ times: window.attempts, sse: window.sseAfterAttempt }));
+  assert.equal(startup.sse, 3, 'SSE starts only after successful first snapshot');
+  assert.ok(startup.times[1] - startup.times[0] >= 1400, 'first retry backs off');
+  assert.ok(startup.times[2] - startup.times[1] >= 2900, 'second retry backs off');
+  await recoveryPage.evaluate(() => window.recoveryEvents.enqueue(new TextEncoder().encode('id: 1\nevent: thread_updated\ndata: {"payload":{}}\n\n')));
+  await recoveryPage.waitForFunction(() => window.attempts.length >= 5, null, { timeout: 5000 });
+  await recoveryPage.locator('#collab-thread-select option').filter({ hasText: 'recovered snapshot' }).waitFor({ state: 'attached', timeout: 3000 });
+  const attempts = await recoveryPage.evaluate(() => window.attempts);
+  assert.ok(attempts[4] - attempts[3] >= 1400, 'failed event refresh retries with backoff');
+  await recoveryPage.close();
+
   const page = await browser.newPage({ viewport: { width: 320, height: 800 } });
   const errors = [];
   for (const asset of ['/app.js', '/styles.css']) {
@@ -300,6 +370,10 @@ try {
   console.log(JSON.stringify({ passed: true, url, shotsDir, errors }));
 } finally {
   await browser.close();
-  srv.kill();
+  if (srv.exitCode === null && srv.signalCode === null) {
+    const exited = new Promise(resolve => srv.once('exit', resolve));
+    srv.kill();
+    await exited;
+  }
   await rm(workTmp, { recursive: true, force: true }).catch(() => {});
 }

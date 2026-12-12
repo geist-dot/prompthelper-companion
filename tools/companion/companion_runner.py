@@ -15,6 +15,7 @@ from typing import Any
 
 from companion_store import (
     CompanionStore,
+    AUDIT_PROFILE_ID,
     VALID_APPROVALS,
     VALID_ORIGINS,
     VALID_SANDBOXES,
@@ -251,22 +252,42 @@ def discover_codex_executable() -> str:
         cmd = (
             "(Get-AppxPackage -Name 'OpenAI.Codex' | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation"
         )
-        out = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-Command", cmd],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        loc = out.stdout.strip()
-        if loc:
-            candidate = Path(loc) / "app" / "resources" / "codex.exe"
-            if candidate.exists():
-                return str(candidate)
+        try:
+            out = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-Command", cmd],
+                capture_output=True, text=True, timeout=10,
+                creationflags=subprocess.CREATE_NO_WINDOW, check=True,
+            )
+            loc = out.stdout.strip()
+            if loc:
+                candidate = Path(loc) / "app" / "resources" / "codex.exe"
+                if candidate.is_file():
+                    return str(candidate)
+        except Exception:
+            pass
     found = shutil.which("codex.exe") or shutil.which("codex")
     if found:
         return found
+    if os.name == "nt":
+        for root in (Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WindowsApps", Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "WindowsApps"):
+            try:
+                candidates = sorted(root.glob("OpenAI.Codex_*/app/resources/codex.exe"), reverse=True)
+                for candidate in candidates:
+                    if candidate.is_file():
+                        return str(candidate)
+            except OSError:
+                pass
     raise FileNotFoundError("Could not locate official codex.exe runtime")
+
+
+def app_server_command(proxy_exe: Path) -> list[str]:
+    command = [str(proxy_exe)]
+    sandbox = os.environ.get("PROMPT_HELPER_WINDOWS_SANDBOX")
+    if os.name == "nt" and sandbox:
+        if sandbox not in {"mxc", "elevated", "unelevated"}:
+            raise ValueError("Invalid Companion Windows sandbox implementation")
+        command += ["-c", f"windows.sandbox={sandbox}"]
+    return command + ["app-server", "--listen", "stdio://"]
 
 
 class CompanionRunner:
@@ -282,7 +303,8 @@ class CompanionRunner:
     ):
         self.store = store
         self.proxy_src = Path(proxy_exe).resolve()
-        self.real_codex_exe = real_codex_exe or discover_codex_executable()
+        self.real_codex_exe = real_codex_exe
+        self._codex_lock = threading.Lock()
         self.codex_home = Path(codex_home).resolve() if codex_home else (Path.home() / ".codex")
         self.runtime_dir = Path(runtime_dir).resolve() if runtime_dir else (store.data_root / "companion-runtime")
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
@@ -298,6 +320,20 @@ class CompanionRunner:
         self._client_name: str = "Codex Desktop"
         self._initialized = False
         self._stopping = False
+        if not real_codex_exe:
+            threading.Thread(target=self._prewarm_codex, daemon=True).start()
+
+    def _prewarm_codex(self) -> None:
+        try:
+            self._resolve_codex()
+        except Exception:
+            pass
+
+    def _resolve_codex(self) -> str:
+        with self._codex_lock:
+            if not self.real_codex_exe or not Path(self.real_codex_exe).is_file():
+                self.real_codex_exe = discover_codex_executable()
+            return self.real_codex_exe
 
     def _prepare_proxy(self) -> Path:
         target_proxy = self.runtime_dir / "prompt-proxy.exe"
@@ -306,7 +342,7 @@ class CompanionRunner:
         cfg_path = self.runtime_dir / "proxy-config.json"
         cfg_path.write_text(
             json.dumps(
-                {"realExecutable": self.real_codex_exe, "dataRoot": str(self.store.data_root)},
+                {"realExecutable": self._resolve_codex(), "dataRoot": str(self.store.data_root)},
                 ensure_ascii=False,
             ),
             encoding="utf-8",
@@ -314,8 +350,8 @@ class CompanionRunner:
         return target_proxy
 
     def is_running(self) -> bool:
-        with self._lock:
-            return self._proc is not None and self._proc.poll() is None
+        proc = self._proc
+        return proc is not None and proc.poll() is None
 
     def ensure_started(self, client_name: str = "Codex Desktop") -> None:
         with self._lock:
@@ -330,7 +366,7 @@ class CompanionRunner:
             env["PYTHONIOENCODING"] = "utf-8"
             flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
             proc = subprocess.Popen(
-                [str(proxy_exe), "app-server", "--listen", "stdio://"],
+                app_server_command(proxy_exe),
                 cwd=str(self.runtime_dir),
                 env=env,
                 stdin=subprocess.PIPE,
@@ -419,8 +455,12 @@ class CompanionRunner:
                 if ntpath.splitdrive(path)[0] or ntpath.isabs(path) or path.split(ntpath.sep)[0] == "..":
                     path = label
                 group = ntpath.basename(ntpath.dirname(path)) or "root"
+                rel_path = path.replace(ntpath.sep, "/")
+                if status == "active":
+                    ctx = self.store.record_context_files(tid, [rel_path], op="edit")
+                    self.store.emit("context_read", {**ctx, "file": rel_path, "op": "edit"})
                 self.store.upsert_artifact(
-                    tid, kind, label, path.replace(ntpath.sep, "/"), status=status,
+                    tid, kind, label, rel_path, status=status,
                     artifact_id=self.store.artifact_id(tid, kind, raw), group_name=group,
                 )
 
@@ -447,6 +487,10 @@ class CompanionRunner:
                 project = (self.store.get_thread(tid) or {}).get("project_path") if operands else None
                 files = _project_read_files(project, operands) if project else []
                 if files:
+                    if status == "active":
+                        paths = [path.as_posix() for path in files]
+                        ctx = self.store.record_context_files(tid, paths, op="read")
+                        self.store.emit("context_read", {**ctx, "file": paths[-1], "op": "read"})
                     for path in files:
                         self.store.upsert_artifact(
                             tid, "file_read", path.name, path.as_posix(), status=status,
@@ -525,6 +569,9 @@ class CompanionRunner:
                 last_reply=reply,
                 error_note=err_note,
             )
+            if self.store.get_context_state()["thread_id"] == tid:
+                ctx = self.store.set_context_state(mode="synced")
+                self.store.emit("context_sync", ctx)
             preview = reply.strip().replace("\n", " ")[:90]
             if preview:
                 self.store.upsert_artifact(
@@ -583,6 +630,10 @@ class CompanionRunner:
         sandbox_override: str | None,
         approval_override: str | None,
     ) -> tuple[str, str]:
+        if profile.get("id") == AUDIT_PROFILE_ID:
+            if sandbox_override not in (None, "read-only") or approval_override not in (None, "never"):
+                raise ValueError("Audit profile builtin-audit requires sandbox='read-only' and approval_policy='never'")
+            return "read-only", "never"
         defaults = self.store.get_permissions()
         sandbox = sandbox_override or profile.get("sandbox") or defaults["sandbox"]
         approval = approval_override or profile.get("approvalPolicy") or defaults["approvalPolicy"]
@@ -651,8 +702,8 @@ class CompanionRunner:
         }
         if chosen_origin == "work":
             start_params["serviceName"] = "codex_work_desktop"
-        if model:
-            start_params["model"] = model
+        resolved_model = (model or "").strip() or "gpt-6.2-sol"
+        start_params["model"] = resolved_model
 
         started = self.rpc_call("thread/start", start_params)
         thread_obj = started["thread"]
@@ -670,11 +721,13 @@ class CompanionRunner:
             origin=chosen_origin,
             sandbox=eff_sandbox,
             approval_policy=eff_approval,
-            model=model or started.get("model"),
+            model=resolved_model or started.get("model"),
             title=short_title,
             state="starting",
             last_prompt=prompt_text,
         )
+        ctx = self.store.set_context_state(thread_id=tid, project_path=project_path, profile_name=profile["name"], mode="mount")
+        self.store.emit("context_sync", ctx)
         self.store.add_trace(
             actor,
             f"新建副手会话：{short_title}",
@@ -714,6 +767,9 @@ class CompanionRunner:
             with self._lock:
                 self._loaded_threads.add(thread_id)
 
+        self.store.update_thread(thread_id, state="starting")
+        ctx = self.store.set_context_state(thread_id=thread_id, project_path=record["project_path"], profile_name=record["profile_name"], mode="resume")
+        self.store.emit("context_sync", ctx)
         self.store.add_trace(actor, f"续接任务：{prompt_text.splitlines()[0][:72]}", f"thread: {thread_id[:12]}", thread_id=thread_id)
         return self._run_turn(thread_id, prompt_text, wait=wait, timeout=timeout)
 

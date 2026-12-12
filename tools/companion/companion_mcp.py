@@ -15,7 +15,7 @@ from typing import Any
 COMPANION_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(COMPANION_DIR))
 
-from companion import DEFAULT_PORT, default_data_root, state_file_path  # noqa: E402
+from companion import DEFAULT_PORT, default_data_root, state_file_path, pid_alive  # noqa: E402
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "codex-companion", "version": "0.1.0"}
@@ -51,13 +51,14 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "codex_start_thread",
-        "description": "Start a new headless Codex companion thread via prompt-proxy.exe with a chosen project, PromptHelper profile, optional origin/permissions, and initial backend task prompt. Returns thread_id and Codex reply.",
+        "description": "Start a new headless Codex companion thread via prompt-proxy.exe with a chosen project, PromptHelper profile, optional origin/permissions, and initial backend task prompt. Project review/final audit and settlement requires a new thread with profile_id='builtin-audit'. Returns thread_id and Codex reply.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "project": {"type": "string", "description": "Registered project ID or absolute local directory path."},
                 "prompt": {"type": "string", "description": "Initial task instruction for the Codex backend companion."},
-                "profile_id": {"type": "string", "description": "Optional PromptHelper profile ID (defaults to currently selected profile)."},
+                "align_task_id": {"type": "string", "description": "Pass an agreed alignment task_id to include its plan and latest handoffs automatically."},
+                "profile_id": {"type": "string", "description": "Optional PromptHelper profile ID (defaults to currently selected profile); project review/final audit and settlement must start a new thread with profile_id='builtin-audit'."},
                 "origin": {"type": "string", "enum": ["native", "codex", "work"], "description": "Optional origin override."},
                 "sandbox": {"type": "string", "enum": ["read-only", "workspace-write", "danger-full-access"], "description": "Optional per-thread sandbox permission override."},
                 "approval_policy": {"type": "string", "enum": ["never", "on-request"], "description": "Optional approval policy override."},
@@ -171,16 +172,65 @@ TOOLS: list[dict[str, Any]] = [
         "description": "Read a sanitized inventory of local Codex capabilities (~/.codex): enabled/disabled plugins, cached inactive plugins, configured MCP servers (secrets/env stripped), installed skills, and which active plugins/MCPs require danger-full-access sandbox.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
+    {
+        "name": "codex_align_start",
+        "description": "Start a pre-task blind cross-planning alignment session (align_blind -> align_discuss -> agreed/needs_user) for complex, multi-turn, or spec-driven tasks in Codex mode. Stores blind drafts isolated until both sides submit.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string", "description": "Absolute local project directory path."},
+                "topic": {"type": "string", "description": "Consolidated task brief, spec summary, or path+key constraints of a spec/任务书.md."},
+                "task_id": {"type": "string", "description": "Optional lowercase slug task_id (a-z0-9-)."},
+                "baseline": {"type": "string", "description": "Optional explicit snapshot baseline identifier."},
+            },
+            "required": ["project", "topic"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "codex_align_action",
+        "description": "Advance or inspect a blind cross-planning session: status, draft (blind), propose (round 1), counter (round 2 max), agree (with 64-char SHA-256 plan_hash), escalate (to user), resolve (user ruling), handoff (execution baton), or settle (audit verdict).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string", "description": "Alignment task_id returned by codex_align_start."},
+                "action": {"type": "string", "enum": ["status", "draft", "propose", "counter", "agree", "escalate", "resolve", "handoff", "settle"]},
+                "side": {"type": "string", "enum": ["antigravity", "codex", "deepseek"], "description": "Acting side (required for draft/propose/counter/agree/escalate)."},
+                "revision": {"type": "integer", "description": "Expected current revision for optimistic concurrency check."},
+                "body": {"type": "string", "description": "Blind draft text (for action=draft)."},
+                "plan": {"type": "string", "description": "Full proposed/countered plan text (for action=propose/counter)."},
+                "first_owner": {"type": "string", "enum": ["antigravity", "codex"], "description": "Who executes the first step once agreed."},
+                "reason": {"type": "string", "description": "Trade-off rationale (for action=counter)."},
+                "plan_hash": {"type": "string", "description": "Full 64-char SHA-256 hex digest of plan (for action=agree)."},
+                "issue": {"type": "string", "description": "Unresolved divergence/options for user ruling (for action=escalate)."},
+                "ruling": {"type": "string", "description": "User ruling text (for action=resolve)."},
+                "next_owner": {"type": "string", "enum": ["antigravity", "codex", "deepseek"]},
+                "next_phase": {"type": "string", "enum": ["executing", "audit_pending"]},
+                "summary": {"type": "string"},
+                "completed_steps": {"type": "array", "items": {"type": "string"}},
+                "next_steps": {"type": "array", "items": {"type": "string"}},
+                "touched_files": {"type": "array", "items": {"type": "string"}},
+                "verification": {"type": "string"},
+                "thread_id": {"type": "string"},
+                "verdict": {"type": "string", "enum": ["PASS", "FAIL", "PENDING_EVIDENCE"]},
+                "skip_alignment": {"type": "boolean", "description": "Skip re-proposing after user ruling (for action=resolve)."},
+            },
+            "required": ["task_id", "action"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
-def _probe_server(data_root: Path) -> dict[str, Any] | None:
+def _probe_server(data_root: Path, timeout: float = 0.8) -> dict[str, Any] | None:
     sf = state_file_path(data_root)
     if not sf.exists():
         return None
     try:
         info = json.loads(sf.read_text(encoding="utf-8"))
-        conn = HTTPConnection("127.0.0.1", int(info["port"]), timeout=2.0)
+        if not pid_alive(int(info["pid"])):
+            return None
+        conn = HTTPConnection("127.0.0.1", int(info["port"]), timeout=max(0.01, timeout))
         try:
             conn.request("GET", "/api/health", headers={"X-Companion-Token": info["token"]})
             resp = conn.getresponse()
@@ -195,25 +245,32 @@ def _probe_server(data_root: Path) -> dict[str, Any] | None:
 
 
 def ensure_companion_server(data_root: Path) -> dict[str, Any]:
-    info = _probe_server(data_root)
+    deadline = time.monotonic() + 12.0
+    info = _probe_server(data_root, min(0.8, max(0.01, deadline - time.monotonic())))
     if info:
         return info
     py_exe = sys.executable
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-    cmd = [py_exe, "-B", str(COMPANION_DIR / "companion.py"), "--data-root", str(data_root), "serve", "--port", str(DEFAULT_PORT)]
+    cmd = [py_exe, "-B", str(COMPANION_DIR / "companion.py"), "--data-root", str(data_root), "serve", "--port", os.environ.get("PROMPT_HELPER_COMPANION_PORT", str(DEFAULT_PORT))]
     proxy_override = os.environ.get("PROMPT_HELPER_PROXY_EXE")
     if proxy_override:
         cmd += ["--proxy-exe", proxy_override]
     real_override = os.environ.get("PROMPT_HELPER_REAL_CODEX")
     if real_override:
         cmd += ["--real-codex", real_override]
-    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
-    deadline = time.monotonic() + 12.0
+    log_dir = data_root / "companion-runtime"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    err_path = log_dir / "mcp-server.err.log"
+    with err_path.open("ab") as err:
+        process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, creationflags=flags)
     while time.monotonic() < deadline:
         time.sleep(0.25)
-        info = _probe_server(data_root)
+        info = _probe_server(data_root, min(0.8, max(0.01, deadline - time.monotonic())))
         if info:
             return info
+        if process.poll() is not None:
+            detail = err_path.read_text(encoding="utf-8", errors="replace") if err_path.exists() else ""
+            raise RuntimeError(f"Companion exited early ({process.returncode}): {detail}")
     raise RuntimeError("Failed to start PromptHelper Companion background service within 12s")
 
 
@@ -356,17 +413,24 @@ def list_codex_capabilities(codex_home: Path | None = None) -> dict[str, Any]:
 def dispatch_tool(data_root: Path, name: str, args: dict[str, Any]) -> Any:
     if name == "codex_companion_status":
         boot = call_companion(data_root, "GET", "/api/bootstrap")
-        return {
+        eng = boot.get("engine_config") or {"engine": "codex", "dshTheme": "amber"}
+        dsh_active = eng.get("engine") == "deepseek"
+        out = {
             "ok": boot["ok"],
             "paused": boot["paused"],
+            "engine": eng.get("engine", "codex"),
+            "dsh_fallback_active": dsh_active,
             "backend_running": boot["backend_running"],
             "data_root": boot["data_root"],
             "permissions": boot["permissions"],
             "mode_config": boot["mode_config"],
             "projects_count": len(boot["projects"]),
             "profiles_count": len(boot["profiles_settings"]["profiles"]),
-            "threads_count": len(boot["threads"]),
+            "threads_count": int(boot.get("threads_count", len(boot["threads"]))),
         }
+        if dsh_active:
+            out["note"] = "DeepSeek Harness fallback mode is active; Codex is paused to preserve quota. Delegate engineering tasks via deepseek-harness MCP instead."
+        return out
     if name == "codex_list_projects":
         return call_companion(data_root, "GET", "/api/projects")
     if name == "codex_register_project":
@@ -397,10 +461,19 @@ def dispatch_tool(data_root: Path, name: str, args: dict[str, Any]) -> Any:
             "wait": args.get("wait", True),
             "timeout": args.get("timeout", 180.0),
         }
-        for k in ("profile_id", "origin", "sandbox", "approval_policy", "model", "title"):
+        for k in ("profile_id", "origin", "sandbox", "approval_policy", "model", "title", "align_task_id"):
             if k in args and args[k] is not None:
                 payload[k] = args[k]
-        return call_companion(data_root, "POST", "/api/threads", payload, timeout=float(payload["timeout"]) + 20.0)
+        align_task_id = args.get("align_task_id")
+        upgrade_error = "Companion daemon does not support align_task_id; restart Companion daemon to upgrade"
+        if align_task_id:
+            health = call_companion(data_root, "GET", "/api/health")
+            if "align_handoff_v2" not in health.get("capabilities", []):
+                raise RuntimeError(upgrade_error)
+        result = call_companion(data_root, "POST", "/api/threads", payload, timeout=float(payload["timeout"]) + 20.0)
+        if align_task_id and result.get("align_task_id") != align_task_id:
+            raise RuntimeError(upgrade_error)
+        return result
     if name == "codex_continue_thread":
         tid = args["thread_id"]
         payload = {
@@ -421,7 +494,7 @@ def dispatch_tool(data_root: Path, name: str, args: dict[str, Any]) -> Any:
     if name == "codex_upsert_profile":
         ps = call_companion(data_root, "GET", "/api/profiles")
         pid = (args.get("id") or "").strip() or f"p-{int(time.time() * 1000)}"
-        if pid == "builtin-work":
+        if pid in ("builtin-work", "builtin-audit"):
             raise ValueError("Cannot modify built-in Work profile")
         existing = next((p for p in ps["profiles"] if p["id"] == pid), None)
         profile: dict[str, Any] = {
@@ -459,7 +532,7 @@ def dispatch_tool(data_root: Path, name: str, args: dict[str, Any]) -> Any:
         return {"profile": profile, "selected": saved["selected"], "profiles_count": len(saved["profiles"])}
     if name == "codex_delete_profile":
         pid = args["profile_id"]
-        if pid == "builtin-work":
+        if pid in ("builtin-work", "builtin-audit"):
             raise ValueError("Cannot delete built-in Work profile")
         ps = call_companion(data_root, "GET", "/api/profiles")
         profiles = [p for p in ps["profiles"] if p["id"] != pid]
@@ -482,6 +555,18 @@ def dispatch_tool(data_root: Path, name: str, args: dict[str, Any]) -> Any:
         return call_companion(data_root, "PUT", "/api/permissions", payload)
     if name == "codex_list_capabilities":
         return list_codex_capabilities()
+    if name == "codex_align_start":
+        payload = {"project": args["project"], "topic": args["topic"]}
+        for k in ("task_id", "baseline"):
+            if args.get(k):
+                payload[k] = args[k]
+        return call_companion(data_root, "POST", "/api/align", payload)
+    if name == "codex_align_action":
+        tid = args["task_id"]
+        if args["action"] == "status":
+            return call_companion(data_root, "GET", f"/api/align/{tid}")
+        payload = {k: v for k, v in args.items() if k != "task_id" and v is not None}
+        return call_companion(data_root, "POST", f"/api/align/{tid}/action", payload)
     raise ValueError(f"Unknown tool: {name}")
 
 

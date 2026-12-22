@@ -106,7 +106,7 @@ python3 -B tools/companion/companion.py --data-root .local/data serve --port 187
 
 *(On Windows, use `python` instead of `python3`.)*
 
-To run the optional remote OAuth 2.0 + PKCE MCP bridge tests (62 cross-platform core tests on Linux/macOS; 75 tests including Windows-only `MCP_READ_ROOTS` handle-pinned reads on Windows):
+To run the optional remote OAuth 2.0 + PKCE MCP bridge tests (60 cross-platform core tests on Linux/macOS; 75 tests including Windows-only `MCP_READ_ROOTS` handle-pinned reads on Windows):
 
 ```bash
 cd tools/mcp-bridge

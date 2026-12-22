@@ -1,9 +1,10 @@
 """All endpoints use a fake Companion, temporary ledger and temporary files."""
 import asyncio
 import json
+import os
 from pathlib import Path
 from time import perf_counter
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import patch
 from starlette.requests import Request
 from admission import Admission
@@ -25,7 +26,8 @@ class AdmissionTests(IsolatedAsyncioTestCase):
     def reset(self):
         self.b = self.f.bridge = self.f.restart()
         self.b.admission = Admission()
-        self.b.project_reads = ProjectReads(json.dumps([str(self.root)]), [])
+        if os.name == "nt":
+            self.b.project_reads = ProjectReads(json.dumps([str(self.root)]), [])
 
     def msg(self, name=fake.START, **params):
         return self.f.message(name,operation_id=self.b.admission.issue(),**params)
@@ -136,6 +138,7 @@ class AdmissionTests(IsolatedAsyncioTestCase):
             self.assertEqual(await self.b.dispatch(msg),r)
             self.assertNotIn(name,self.f.calls)
 
+    @skipUnless(os.name == "nt", "Direct project_reads requires Windows")
     async def test_task_document_and_workspace(self):
         for name,fields in [(WRITE_TOOL,dict(task_id="tmp",markdown="test",expected_version="new")),
                             (FILES_TOOL,dict(files=[dict(path="sample.md",content="test",expected_version="new")]))]:
@@ -167,6 +170,7 @@ class AdmissionTests(IsolatedAsyncioTestCase):
         self.assertEqual(late["error"]["data"]["operation_code"],"OPERATION_ID_CONFLICT")
         self.assertEqual(self.f.calls.count(fake.START),1)
 
+    @skipUnless(os.name == "nt", "Direct project_reads requires Windows")
     async def test_delayed_file_lock(self):
         msg=self.msg(WRITE_TOOL)
         msg["params"]["arguments"]={"project":str(self.root),"operation_id":msg["params"]["arguments"]["operation_id"],

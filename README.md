@@ -1,12 +1,26 @@
 # PromptHelper Companion
 
-PromptHelper Companion 让 Antigravity 把一项工作交给本机的 Codex，再把过程显示在桌面侧栏里。PromptHelper 管理提示词方案，`prompt-proxy.exe` 在 stdio 上代理无头 Codex 的 `app-server` 请求。Antigravity 通过 MCP 发起或续接任务，侧栏通过 Server-Sent Events（SSE）接收同一条线程的实时事件。
+PromptHelper Companion 是一套**面向日常使用者的轻量化多智能体协作一站式方案**——无需重型编译负担，让你在本机把两边的订阅额度（Antigravity + Codex）协同用起来，同时提供安全桥接器让**非本地 / 网页端 Agent**（如 Gemini 网页端与 Gemini Enterprise）也能按权限接入你的本机工作流。
 
-## 提示词、线程与权限
+> **版本定位**：本仓库维护的是**轻量、高兼容、易上手的稳定路线**（核心副手仅依赖 Python 标准库，远程桥接器仅需 3 个轻量 Python 包），方便普通用户以最低门槛直接跑通完整协作链路。
+
+## 你想解决什么问题？（场景导航）
+
+| 使用场景 | 推荐入口 | 需要额外安装 | 适合谁 |
+| --- | --- | --- | --- |
+| **1. 本地双端协作、共用两边额度**（Antigravity 调本机 Codex + 实时遥测侧栏） | `tools/companion/` + `plugins/codex-companion/` | 零第三方 Python 依赖（仅需 Python 3.10+ 与本机 Codex） | 想立刻在本机把两边额度配合起来用的用户 |
+| **2. 让非本地 / 网页端 Agent 用上本机副手**（Gemini 网页版 / Enterprise 经 OAuth 2.0 + PKCE 安全接入） | [tools/mcp-bridge/](tools/mcp-bridge/README.md) | 轻量 Python 虚拟环境 + Cloudflare Tunnel 或 Tailscale Funnel | 需要在网页端或跨设备调用本机项目与副手的用户 |
+| **3. 大任务双盲对齐与现成专业方案**（独立出方案、防锚定、按角色切换提示词） | [双盲对齐指南](plugins/codex-companion/skills/codex-companion/references/blind-alignment.md) · [Astra 方案库](docs/profiles/) | 随主副手内置，开箱即用 | 希望减少 AI 跑偏、用现成方案做架构/审查/写作的用户 |
+
+---
+
+## 核心能力：提示词、线程、双盲对齐与权限
+
+PromptHelper 管理提示词方案，`prompt-proxy.exe` 在 stdio 上代理无头 Codex 的 `app-server` 请求。Antigravity 通过 MCP 发起或续接任务，侧栏通过 Server-Sent Events（SSE）接收同一条线程的实时事件。
 
 PromptHelper 和 Companion 共用一个数据目录，其中的 `profiles.json` 保存提示词方案。你可以在控制台或 MCP 中创建、读取、更新和删除自定义 Profile，然后按项目选用方案。已有线程可以继续多轮对话，也可以单独中断。
 
-Python 标准库实现的 stdio MCP Server 提供 13 个工具，覆盖服务状态、项目发现与登记、Profile 管理、权限设置、线程启动与续接、线程查询与中断，以及请求捕获读取。插件 Skill 可以按任务选择方案与沙箱级别：只读审阅使用 `read-only`，项目内开发使用 `workspace-write`，确需跨目录或调用外部工具时可选 `danger-full-access`。最后一级允许完整文件访问。用户明确指定的权限优先。
+Python 标准库实现的 stdio MCP Server 提供 **16 个工具**，覆盖服务状态、项目发现与登记、Profile 管理、权限设置、能力探测、双盲对齐（`codex_align_start` / `codex_align_action`）、线程启动与续接、线程查询与中断，以及请求捕获读取。插件 Skill 可以按任务选择方案与沙箱级别：只读审阅使用 `read-only`，项目内开发使用 `workspace-write`，确需跨目录或调用外部工具时可选 `danger-full-access`。最后一级允许完整文件访问。用户明确指定的权限优先。
 
 ## 桌面侧栏
 
@@ -26,13 +40,14 @@ Python 标准库实现的 stdio MCP Server 提供 13 个工具，覆盖服务状
 
 | 路径 | 内容 |
 | --- | --- |
-| `tools/companion/` | Python 服务、stdio MCP、桌面侧栏静态页面、启动脚本与测试 |
+| `tools/companion/` | Python 服务、stdio MCP（16 工具）、桌面侧栏静态页面、可选托盘宿主、启动脚本与测试 |
+| `tools/mcp-bridge/` | 面向非本地 / 网页端 Agent（如 Gemini）的远程 HTTP MCP 桥接器（OAuth 2.0 + PKCE + 隧道指引 + 测试） |
 | `tools/prompt-proxy/` | C# 代理、Windows 启动器源码和默认配置 |
 | `packages/explorer-ui/` | PromptHelper 前端、提示词方案与新建对话适配层 |
 | `resources/` | 语言资源、宿主接口约定与插件资源 |
 | `scripts/` | 前端构建、Windows 打包与回归测试 |
-| `plugins/codex-companion/` | Antigravity 插件清单、Skill、图标与 MCP 配置样例 |
-| `docs/` | Companion 架构与接口速查卡 |
+| `plugins/codex-companion/` | Antigravity 插件清单、Skill、双盲对齐指引、图标与 MCP 配置样例 |
+| `docs/` | Companion 架构、接口速查卡与内置专业 Prompt 方案 |
 
 ## 快速开始（Windows PowerShell）
 
@@ -75,5 +90,15 @@ node scripts/build-prompt-only.mjs
 2. 在安装好的插件目录中将 `mcp_config.json.example` 复制为 `mcp_config.json`。依次将 `<PYTHON_EXECUTABLE>`、`<PATH_TO_COMPANION_MCP_PY>`、`<PATH_TO_SHARED_DATA>` 替换为 Python、这个版本的 `companion_mcp.py` 和共享数据目录的绝对路径。JSON 路径可使用正斜杠。
 3. 如果代理放在数据目录的父目录，服务会自动找到它。自定义布局可在样例的 `env` 中设置 `PROMPT_HELPER_PROXY_EXE` 和 `PROMPT_HELPER_REAL_CODEX`。从桌面启动的 Antigravity 需要在自己的进程环境或此配置中获得这些值。
 4. 重新加载插件，调用 `codex_companion_status` 检查连接，再用 `codex_list_projects` 和 `codex_list_profiles` 核对工作目录与可用方案。完整工具清单见[插件说明](plugins/codex-companion/README.md)。
+
+## 连接非本地 / 网页端 Agent（`tools/mcp-bridge`）
+
+如果你希望在 **Gemini 网页版（Connected Apps）** 或 **Gemini Enterprise** 等非本地 Agent 中也能安全调用这套本机副手与已授权项目，可以使用仓库内置的远程桥接模块 [tools/mcp-bridge/](tools/mcp-bridge/README.md)：
+
+1. 进入 `tools/mcp-bridge/`，复制 `.env.example` 为 `.env`（默认 `MCP_STDIO_CWD=../companion` 已直接指向本仓库副手），填入随机生成的 `OAUTH_CLIENT_SECRET`、`APPROVE_PASSWORD` 与你的公网 HTTPS 入口 `PUBLIC_BASE_URL`。
+2. 在 Windows 上可直接双击 `tools/mcp-bridge/Start-Bridge.cmd`（首次运行自动创建虚拟环境并安装 `requirements.txt`）；或按 [桥接器完整配置指南](tools/mcp-bridge/README.md) 配合 Cloudflare Named Tunnel / Tailscale Funnel 发布 HTTPS 端点。
+3. 在非本地客户端侧配置 OAuth 2.0 + PKCE（S256）连接器并导入 `tools/mcp-bridge/skills/codex-companion-web-substitute/SKILL.md`，即可在浏览器授权确认后按项目边界调用本机副手。
+
+> **安全边界提示**：桥接器默认仅监听 `127.0.0.1:8000` 并强制 OAuth 2.0 + PKCE 鉴权与操作编号幂等防重放；请勿将个人 `.env`、`oauth.sqlite3`、`cloudflared.yml` 或本机日志提交到公开仓库。
 
 项目保留原有 [MIT 许可证](LICENSE)。

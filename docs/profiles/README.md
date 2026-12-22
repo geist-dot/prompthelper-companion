@@ -1,4 +1,6 @@
-# 核心提示词资产库（Prompt Profiles）
+# Prompt Profiles Library / 核心提示词资产库
+
+> **English Quick Summary**: This directory holds our open, cross-host prompt engineering assets in three layers—**Paradigm Layer (`GOAL`)** (`goal-dialogue.md`, `goal-delegated.md`) to keep AI reasoning anchored on real user outcomes and separate discussion from premature edits; **Built-in Foundation Layer** (`builtin-work`, `builtin-audit`, `nontechnical`/`writing` in `native-blocks.json`) to enforce strict separation between building and independent auditing; and **Specialist Role Layer** (`astra-professional-profiles.md`, 5 profiles using `base: native + developer: replace`, 4 read-only + 1 writable). All texts are self-contained and intentionally unbundled from any rigid scheduler—copy them directly into any AI client or orchestrate them via PromptHelper Companion.
 
 这套提示词资产是 PromptHelper Companion 的核心组成部分。它们不是零散的对话技巧，而是围绕**“让 AI 在动手前先看清目的、按阶段履职、并在必要时接受独立验证”**逐步打磨出的三层提示词体系。
 

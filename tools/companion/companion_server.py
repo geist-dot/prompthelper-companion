@@ -183,6 +183,18 @@ class WindowResizer:
             if icon_cache is not None and border:
                 if apply_window_icon(hwnd, border, icon_cache):
                     applied = True
+                    # Publish only validated native theme values for the tray.
+                    colors = (border, caption, text)
+                    if all(self._hex_to_colorref(c) is not None for c in colors):
+                        theme = " ".join(c.strip().lstrip("#").upper() for c in colors)
+                        marker = icon_cache / "active.txt"
+                        try:
+                            if not marker.exists() or marker.read_text(encoding="ascii") != theme:
+                                tmp = marker.with_suffix(f".{threading.get_ident()}.tmp")
+                                tmp.write_text(theme, encoding="ascii")
+                                tmp.replace(marker)
+                        except OSError:
+                            pass
             dwmapi = ctypes.windll.dwmapi
             if dark is not None:
                 val = ctypes.c_int(1 if dark else 0)

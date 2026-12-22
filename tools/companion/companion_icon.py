@@ -92,7 +92,7 @@ def _render_emblem_rgba(size: int, dot_rgb: tuple[int, int, int], bg_rgb: tuple[
 
 def ensure_ico(accent_hex: str, cache_dir: Path) -> Path:
     key = (accent_hex or "#EA005E").strip().upper().lstrip("#")
-    if len(key) != 6:
+    if len(key) != 6 or any(c not in "0123456789ABCDEF" for c in key):
         key = "EA005E"
     if key in _ICON_CACHE and _ICON_CACHE[key].is_file():
         return _ICON_CACHE[key]
@@ -135,6 +135,7 @@ def apply_window_icon(hwnd: int, accent_hex: str, cache_dir: Path) -> bool:
         h_big = user32.LoadImageW(None, str(ico_path), 1, 48, 48, 0x0010)
         if not h_small and not h_big:
             return False
+        user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         # WM_SETICON = 0x0080 (0 = ICON_SMALL, 1 = ICON_BIG)
         if h_small:
             user32.SendMessageW(hwnd, 0x0080, 0, h_small)

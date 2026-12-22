@@ -53,12 +53,18 @@ function Test-CompanionHealthy([string]$JsonPath) {
   return $null
 }
 
+$sideHost = Join-Path $companionDir 'PromptHelperSide.exe'
+$hasSideHost = Test-Path -LiteralPath $sideHost
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $running = Test-CompanionHealthy $serverJson
 if (-not $running) {
   $pyExe = Find-RealPython
   $argStr = ('-B "{0}" --data-root "{1}" serve --port {2}' -f $companionPy, $DataRoot, $Port)
-  $process = Start-Process -FilePath $pyExe -ArgumentList $argStr -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru
+  if ($hasSideHost) {
+    $process = Start-Process -FilePath $sideHost -ArgumentList ('"' + $pyExe + '" ' + $argStr) -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru
+  } else {
+    $process = Start-Process -FilePath $pyExe -ArgumentList $argStr -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru
+  }
   while ($clock.Elapsed.TotalSeconds -lt 12) {
     Start-Sleep -Milliseconds 250
     $running = Test-CompanionHealthy $serverJson
@@ -76,6 +82,22 @@ $url = "http://127.0.0.1:$($running.port)/"
 Write-Host "PromptHelper Companion running at $url (PID $($running.pid))"
 
 if ($NoWindow) { exit 0 }
+$trayScript = Join-Path $companionDir 'SideTray.ps1'
+if ($hasSideHost -and (Test-Path $trayScript) -and ($DataRoot -eq (Join-Path (Split-Path $companionDir) 'data'))) {
+  Start-Process $sideHost -WindowStyle Hidden -ArgumentList 'tray'
+  $hostFile=Join-Path $companionDir 'companion_window.py'
+  $existing=Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe' OR Name='PromptHelperSide.exe'" | Where-Object {
+    $_.CommandLine -and $_.CommandLine.Contains('"'+$hostFile+'"') -and $_.CommandLine.Contains($DataRoot) -and $_.CommandLine.Contains($url)
+  } | Select-Object -First 1
+  if($existing){
+    $win=Get-Process -Id $existing.ProcessId -ErrorAction SilentlyContinue
+    if($win){
+      . "$companionDir\SideFocus.ps1"
+      Restore-SideWindow $win
+      exit 0
+    }
+  }
+}
 
 Add-Type -AssemblyName System.Windows.Forms
 $screen = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
@@ -102,7 +124,7 @@ if ($hasWebView) {
   $runnerExe = if (Test-Path -LiteralPath $pywExe) { $pywExe } else { $pyExe }
   $webviewProfile = Join-Path $DataRoot 'companion-runtime\webview-profile'
   New-Item -ItemType Directory -Force -Path $webviewProfile | Out-Null
-  Start-Process -FilePath $runnerExe -ArgumentList @(
+  $winArgs = @(
     '-B', ('"{0}"' -f $hostPy),
     '--url', $url,
     '--width', "$winW",
@@ -110,7 +132,12 @@ if ($hasWebView) {
     '--x', "$posX",
     '--y', "$posY",
     '--profile-dir', ('"{0}"' -f $webviewProfile)
-  ) | Out-Null
+  )
+  if ($hasSideHost) {
+    Start-Process -FilePath $sideHost -ArgumentList (@(('"{0}"' -f $runnerExe)) + $winArgs) | Out-Null
+  } else {
+    Start-Process -FilePath $runnerExe -ArgumentList $winArgs | Out-Null
+  }
   exit 0
 }
 
@@ -133,3 +160,7 @@ Start-Process -FilePath $browser -ArgumentList @(
   '--disable-extensions',
   '--no-first-run'
 ) | Out-Null
+
+
+
+

@@ -52,6 +52,12 @@ def _apply_win11_frameless_polish(border_hex: str = "#EA005E", icon_cache: Path 
         return
     try:
         if icon_cache is not None:
+            marker = icon_cache / "active.txt"
+            if marker.is_file():
+                try:
+                    border_hex = "#" + marker.read_text(encoding="ascii").split()[0]
+                except (OSError, IndexError):
+                    pass
             apply_window_icon(hwnd, border_hex, icon_cache)
         dwmapi = ctypes.windll.dwmapi
         # DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2

@@ -252,6 +252,9 @@ def ensure_companion_server(data_root: Path) -> dict[str, Any]:
     py_exe = sys.executable
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     cmd = [py_exe, "-B", str(COMPANION_DIR / "companion.py"), "--data-root", str(data_root), "serve", "--port", os.environ.get("PROMPT_HELPER_COMPANION_PORT", str(DEFAULT_PORT))]
+    host = COMPANION_DIR / "PromptHelperSide.exe"
+    if os.name == "nt" and host.is_file():
+        cmd.insert(0, str(host))
     proxy_override = os.environ.get("PROMPT_HELPER_PROXY_EXE")
     if proxy_override:
         cmd += ["--proxy-exe", proxy_override]

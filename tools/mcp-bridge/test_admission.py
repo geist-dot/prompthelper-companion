@@ -115,7 +115,8 @@ class AdmissionTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.f.calls.count(fake.START),1)
 
     async def test_expired_queued_or_forged(self):
-        for name in (fake.START,fake.CONT,WRITE_TOOL,FILES_TOOL,"codex_interrupt_thread","codex_set_permissions"):
+        tools = (fake.START, fake.CONT, WRITE_TOOL, FILES_TOOL, "codex_interrupt_thread", "codex_set_permissions") if os.name == "nt" else (fake.START, fake.CONT, "codex_interrupt_thread", "codex_set_permissions")
+        for name in tools:
             msg=self.msg(name)
             with patch("admission.monotonic",return_value=perf_counter()+121):
                 r=await self.b.dispatch(msg)

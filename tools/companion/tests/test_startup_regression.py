@@ -92,7 +92,12 @@ class StartupRegression(unittest.TestCase):
             finally:
                 if child_file.exists():
                     child_pid = int(child_file.read_text().strip())
-                    if companion.pid_alive(child_pid): os.kill(child_pid, 15)
+                    if companion.pid_alive(child_pid):
+                        os.kill(child_pid, 15)
+                        for _ in range(40):
+                            if not companion.pid_alive(child_pid):
+                                break
+                            time.sleep(.05)
 
     def test_signal_shutdown_releases_instance_lock(self):
         with tempfile.TemporaryDirectory(prefix="companion-signal-") as tmp:

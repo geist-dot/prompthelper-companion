@@ -62,8 +62,21 @@ class StartupRegression(unittest.TestCase):
                     for _ in range(100):
                         if not companion.pid_alive(info["pid"]): break
                         time.sleep(.05)
-            package = next(x for x in (ROOT.parents[3] / "outputs").iterdir() if (x / "PromptHelperCompanion.exe").exists())
-            shutil.copy2(package / "PromptHelperCompanion.exe", base / "PromptHelperCompanion.exe")
+            outputs_dir = ROOT.parents[3] / "outputs" if len(ROOT.parents) > 3 else None
+            prebuilt = None
+            if outputs_dir and outputs_dir.is_dir():
+                prebuilt = next((x / "PromptHelperCompanion.exe" for x in outputs_dir.iterdir() if (x / "PromptHelperCompanion.exe").exists()), None)
+            launcher_exe = base / "PromptHelperCompanion.exe"
+            if prebuilt is not None:
+                shutil.copy2(prebuilt, launcher_exe)
+            else:
+                launcher_cs = ROOT.parent / "prompt-proxy" / "PromptHelperCompanionLauncher.cs"
+                csc = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
+                compile_res = subprocess.run(
+                    [str(csc), "/nologo", "/codepage:65001", "/target:winexe", f"/out:{launcher_exe}", str(launcher_cs)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(compile_res.returncode, 0, compile_res.stdout + compile_res.stderr)
             (base / "companion").mkdir()
             child_file = base / "child.pid"
             script = "Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile -Command Start-Sleep -Seconds 20' -PassThru | ForEach-Object { $_.Id | Set-Content -LiteralPath '" + str(child_file).replace("'", "''") + "' }; exit 0\n"

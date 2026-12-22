@@ -1,20 +1,42 @@
 # PromptHelper Companion
 
-PromptHelper Companion 是一套**面向日常使用者的轻量化多智能体协作一站式方案**——无需重型编译负担，让你在本机把两边的订阅额度（Antigravity + Codex）协同用起来，同时提供安全桥接器让**非本地 / 网页端 Agent**（如 Gemini 网页端与 Gemini Enterprise）也能按权限接入你的本机工作流。
+PromptHelper Companion 是一套**面向日常使用者的轻量化多智能体协作与行为整形方案**——不仅把本地多端额度（Antigravity + Codex）和非本地 / 网页端 Agent（如 Gemini）打通，更通过**「主控按阶段选路 + 协议级指令注入 + 硬性权限沙箱 + 分层提示词资产库」**，让被控 Agent 经过一层行为整形后再贴合任务工作。
 
-> **版本定位**：本仓库维护的是**轻量、高兼容、易上手的稳定路线**（核心副手仅依赖 Python 标准库，远程桥接器仅需 3 个轻量 Python 包），方便普通用户以最低门槛直接跑通完整协作链路。
+> **版本定位与开放理念**  
+> 本仓库维护的是**轻量、高兼容、无需重型编译负担的开放版本**（核心副手仅依赖 Python 标准库，远程桥接器仅需 3 个轻量 Python 包）。  
+> 当前版本**刻意没有把上层多智能体调度策略写死**——你可以在这里自由组合内置与自定义提示词、调整沙箱边界、构建自己的工作流；也欢迎拿走我们的提示词资产一起探索更高效的多智能体编排模式。
+
+## 为什么要用一个 Agent 控制另一个 Agent？
+
+市面上只做“A 给 B 发消息”的互联工具并不少，但实际使用中，**光连通远远不够**：
+
+- **高主动性模型在讨论期极易失控**：例如像 GPT-6.3 Astra 这类行动力极强的模型，在非深度使用者面前常常“聊两句就开始动手”，每讨论一次就留下一堆做到一半的半成品，很难专注把方案想清楚再开工。
+- **单一默认提示词无法兼顾所有阶段**：探索目标、双盲规划、从零开拓、疑难排错、独立审漏洞，本质上需要完全不同的思考方式和权限边界；普通用户很难每次都手动切提示词、切只读沙箱、另开干净线程做审计。
+- **本框架的解法**：让你在主控端（例如 Antigravity）用自然语言描述目标与需求，由主控侧的 Skill 充当“分诊台”——**按当下阶段有取舍地挑选专业提示词方案，经由 `prompt-proxy` 在协议层注入指令，并叠加 `read-only` / `workspace-write` 物理沙箱与独立线程隔离**，把被控 Agent 精准塑造成当前最合适的角色。
 
 ## 你想解决什么问题？（场景导航）
 
 | 使用场景 | 推荐入口 | 需要额外安装 | 适合谁 |
 | --- | --- | --- | --- |
-| **1. 本地双端协作、共用两边额度**（Antigravity 调本机 Codex + 实时遥测侧栏） | `tools/companion/` + `plugins/codex-companion/` | 零第三方 Python 依赖（仅需 Python 3.10+ 与本机 Codex） | 想立刻在本机把两边额度配合起来用的用户 |
-| **2. 让非本地 / 网页端 Agent 用上本机副手**（Gemini 网页版 / Enterprise 经 OAuth 2.0 + PKCE 安全接入） | [tools/mcp-bridge/](tools/mcp-bridge/README.md) | 轻量 Python 虚拟环境 + Cloudflare Tunnel 或 Tailscale Funnel | 需要在网页端或跨设备调用本机项目与副手的用户 |
-| **3. 大任务双盲对齐与现成专业方案**（独立出方案、防锚定、按角色切换提示词） | [双盲对齐指南](plugins/codex-companion/skills/codex-companion/references/blind-alignment.md) · [Astra 方案库](docs/profiles/) | 随主副手内置，开箱即用 | 希望减少 AI 跑偏、用现成方案做架构/审查/写作的用户 |
+| **1. 直接拿走专业提示词资产**（`GOAL` 思维范式、独立审查、Astra 五套专业方案） | [docs/profiles/](docs/profiles/README.md) | 零安装（跨宿主纯文本，可独立复制使用） | 想先驯服高主动性模型、或把这些提示词融入自己工作流的任何人 |
+| **2. 本地双端协作、共用两边额度**（Antigravity 调本机 Codex + 实时遥测侧栏） | `tools/companion/` + `plugins/codex-companion/` | 零第三方 Python 依赖（仅需 Python 3.10+ 与本机 Codex） | 想立刻在本机把两边额度配合起来用的用户 |
+| **3. 让非本地 / 网页端 Agent 用上本机副手**（Gemini 网页版 / Enterprise 经 OAuth 2.0 + PKCE 安全接入） | [tools/mcp-bridge/](tools/mcp-bridge/README.md) | 轻量 Python 虚拟环境 + Cloudflare Tunnel 或 Tailscale Funnel | 需要在网页端或跨设备调用本机项目与副手的用户 |
+
+## 核心提示词资产库（开放可自由编排）
+
+提示词方案是本项目最核心的资产之一，按**思维范式 → 基础隔离 → 专项角色**分为三层（完整索引与原文见 [docs/profiles/README.md](docs/profiles/README.md)）：
+
+| 层级 | 方案 / 资产 | 默认权限 | 核心作用 |
+| --- | --- | --- | --- |
+| **思维范式层** | [`GOAL` 目标对话](docs/profiles/goal-dialogue.md) / [`GOAL` 协同执行](docs/profiles/goal-delegated.md) | 可按需配置 | 围绕*“不论经过怎样的路径，都应该实现什么？”*转变 AI 工作思路：用自然语言保住目的、避免过早锁死技术路线、严格区分探讨与执行授权 |
+| **基础隔离层** | `builtin-work` / `builtin-audit` + `nontechnical` 开关 | 可写 / 强制只读新线程 | 将“自主施工”与“独立审漏洞结算”物理隔离，避免施工方自审；支持非技术新手低噪音模式 |
+| **专项角色层** | [Astra 五套专业方案](docs/profiles/astra-professional-profiles.md)（`align` / `kickoff` / `rescue` / `experience` / `global-audit`） | 4 套只读 + 1 套可写 | 采用 `base: native + developer: replace`，按需将模型切换为双盲参谋（按住讨论期乱开工）、独立开拓、疑难攻坚、体验设计或全局体检 |
+
+> `GOAL` 在整套体系中地位特殊：它不是特化某单一动作的工具提示词，而是一种希望贯穿整个工作主线的思路。如何将 `GOAL` 与多角色调度机制最高效地固定下来，目前仍没有唯一标准答案——因此本仓库将所有资产与装配入口完整开放，鼓励你按自身习惯自由安排，也欢迎提交 Issue 或 PR 共同演进。
 
 ---
 
-## 核心能力：提示词、线程、双盲对齐与权限
+## 工作机制：提示词、线程、双盲对齐与权限
 
 PromptHelper 管理提示词方案，`prompt-proxy.exe` 在 stdio 上代理无头 Codex 的 `app-server` 请求。Antigravity 通过 MCP 发起或续接任务，侧栏通过 Server-Sent Events（SSE）接收同一条线程的实时事件。
 

@@ -10,7 +10,7 @@
 | `builtin-audit` · `auditBase` | 28,868 字符 | 职责隔离、证据分级、系统性检查、裁定机制与交付契约 |
 | `PromptProxy.cs` | 配置加载源码 | 内置方案注册、指令替换机制、配置字段兼容性 |
 
-原文位于 [native-blocks.json](C:/Users/97650/Documents/Codex/2026-11-29/sui/outputs/PromptHelper-无控制台版/data/native-blocks.json)，加载实现位于 [PromptProxy.cs](C:/Users/97650/Documents/Codex/2026-11-29/sui/work/github-release-staging/tools/prompt-proxy/PromptProxy.cs:31)。
+原文位于 [native-blocks.json](../../packages/explorer-ui/src/features/prompt-profiles/native-blocks.json)，加载实现位于 [PromptProxy.cs](../../tools/prompt-proxy/PromptProxy.cs#L31)。
 
 ## 总体设计决策
 

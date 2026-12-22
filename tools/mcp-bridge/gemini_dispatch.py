@@ -1,6 +1,8 @@
 """Gemini-only HTTP session tracking and local dispatch checks."""
 from collections import OrderedDict
 import hashlib
+import os
+from pathlib import PurePosixPath
 import re
 import secrets
 import time
@@ -11,6 +13,17 @@ from gemini_reads import GET, STATUS, failed, query, unpack
 from mcp_timing import http, phase
 from project_reads import windows_path
 from stdio_mcp import StdioUnavailable
+
+
+def local_project_path(value):
+    if not isinstance(value, str) or not value:
+        raise ValueError("Supply an absolute local project path.")
+    if os.name == "nt" or re.match(r"^[A-Za-z]:[\\/]", value):
+        return windows_path(value)
+    path = PurePosixPath(value)
+    if not path.is_absolute() or any(part == ".." or re.search(r"[\x00-\x1f]", part) for part in path.parts[1:]):
+        raise ValueError("Supply an absolute local project path.")
+    return path
 
 
 class Sessions:
@@ -96,14 +109,14 @@ async def check_dispatch(upstream, name, args):
             project = thread["project_path"]
         matches = [p for p in projects if p["id"] == project]
         if not matches:
-            target = windows_path(project)
-            matches = [p for p in projects if windows_path(p["path"]) == target]
+            target = local_project_path(project)
+            matches = [p for p in projects if local_project_path(p["path"]) == target]
         if len(matches) != 1:
             raise PreflightRejected("No unique registered project matches.")
         selected = matches[0]
-        windows_path(selected["path"])
+        local_project_path(selected["path"])
         if continuing and (thread.get("project_id") not in (None, selected["id"])
-                           or windows_path(project) != windows_path(selected["path"])):
+                           or local_project_path(project) != local_project_path(selected["path"])):
             raise PreflightRejected("Thread project binding changed.")
         return selected["id"]
     except (StdioUnavailable, TimeoutError, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:

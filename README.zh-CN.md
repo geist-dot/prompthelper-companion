@@ -152,6 +152,6 @@ node scripts/build-prompt-only.mjs
 2. 在 Windows 上可直接双击 `tools/mcp-bridge/Start-Bridge.cmd`（首次运行自动创建虚拟环境并安装 `requirements.txt`）；或按 [桥接器完整配置指南](tools/mcp-bridge/README.md) 配合 Cloudflare Named Tunnel / Tailscale Funnel 发布 HTTPS 端点。
 3. 在非本地客户端侧配置 OAuth 2.0 + PKCE（S256）连接器并导入 `tools/mcp-bridge/skills/codex-companion-web-substitute/SKILL.md`，即可在浏览器授权确认后按项目边界调用本机副手。
 
-> **安全边界提示**：桥接器默认仅监听 `127.0.0.1:8000` 并强制 OAuth 2.0 + PKCE 鉴权与操作编号幂等防重放；请勿将个人 `.env`、`oauth.sqlite3`、`cloudflared.yml` 或本机日志提交到公开仓库。
+> **安全边界提示**：桥接器核心的 OAuth 2.0 + PKCE 与操作编号幂等防重放支持 Linux / macOS / Windows 全平台（仅可选的 `MCP_READ_ROOTS` 句柄级直读模块限 Windows）。默认仅监听 `127.0.0.1:8000`；请勿将个人 `.env`、`oauth.sqlite3`、`cloudflared.yml` 或本机日志提交到公开仓库。
 
 项目保留原有 [MIT 许可证](LICENSE)。

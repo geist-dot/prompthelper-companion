@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socketserver
 import threading
 import time
 from typing import Any
@@ -241,6 +242,13 @@ class WindowResizer:
 class CompanionHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
+
+    def server_bind(self) -> None:
+        # Avoid socket.getfqdn() reverse-DNS stalls (15-30s on macOS runners) for loopback binds.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
 
     def __init__(
         self,

@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -29,6 +29,7 @@ def code(reply):
     return reply["result"]["_meta"]["bridgeOperation"]["operation_code"]
 
 
+@skipUnless(os.name == "nt", "Direct project_reads handle pinning requires Windows")
 class WorkspaceTests(IsolatedAsyncioTestCase):
     def setUp(self):
         temp = TemporaryDirectory()

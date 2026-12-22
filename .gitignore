@@ -8,6 +8,7 @@ host-profile/
 server.json
 profiles.json
 mcp_config.json
+cloudflared.yml
 .env
 .env.*
 !.env.example

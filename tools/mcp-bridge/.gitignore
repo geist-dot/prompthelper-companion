@@ -1,0 +1,10 @@
+.env
+.venv/
+__pycache__/
+oauth.sqlite3*
+task-operations.sqlite3*
+bridge.*.log
+bridge-tailscale.*.log
+cloudflared.exe
+cloudflared.exe.download
+cloudflared.yml

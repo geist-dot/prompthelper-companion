@@ -113,12 +113,18 @@ class WorkspaceTests(IsolatedAsyncioTestCase):
         ver = hashlib.sha256(b"external").hexdigest()
         self.assertEqual(code(await self.call([file("hard.md","attack",ver)])), "FILES_FAILED")
         for junction in (self.ws/"link",self.ws/"link2"):
-            subprocess.run(["cmd.exe","/d","/c","mklink","/J",str(junction),str(outside)],check=True,capture_output=True)
+            if os.name == "nt":
+                subprocess.run(["cmd.exe","/d","/c","mklink","/J",str(junction),str(outside)],check=True,capture_output=True)
+            else:
+                os.symlink(outside, junction, target_is_directory=True)
             try:
                 r = await self.call([file(junction.name+"/evil.md")])
                 self.assertEqual(code(r),"FILES_FAILED")
             finally:
-                junction.rmdir()
+                if os.name == "nt":
+                    junction.rmdir()
+                else:
+                    junction.unlink()
         self.assertEqual(victim.read_bytes(),b"external")
         self.assertFalse((outside/"evil.md").exists())
 
@@ -205,12 +211,18 @@ class WorkspaceTests(IsolatedAsyncioTestCase):
     async def test_root_junction(self):
         outside = self.base / "outside"
         outside.mkdir()
-        subprocess.run(["cmd.exe","/d","/c","mklink","/J",str(self.ws),str(outside)],check=True,capture_output=True)
+        if os.name == "nt":
+            subprocess.run(["cmd.exe","/d","/c","mklink","/J",str(self.ws),str(outside)],check=True,capture_output=True)
+        else:
+            os.symlink(outside, self.ws, target_is_directory=True)
         try:
             self.assertEqual(code(await self.call([file()])),"FILES_FAILED")
             self.assertFalse(list(outside.iterdir()))
         finally:
-            self.ws.rmdir()
+            if os.name == "nt":
+                self.ws.rmdir()
+            else:
+                self.ws.unlink()
 
     async def test_disabled_and_extra_fields(self):
         self.assertEqual(code(await self.call([file()],run=True)),"FILES_FAILED")

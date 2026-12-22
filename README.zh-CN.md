@@ -1,6 +1,7 @@
 # PromptHelper Companion
 
 [![CI](https://github.com/geist-dot/prompthelper-companion/actions/workflows/ci.yml/badge.svg)](https://github.com/geist-dot/prompthelper-companion/actions/workflows/ci.yml)
+[![Platform: Linux | macOS | Windows](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-0078D6.svg)](#快速开始免编译全平台)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![MCP 16 Tools](https://img.shields.io/badge/MCP-16%20Tools-008052.svg)](plugins/codex-companion/README.md)
@@ -88,9 +89,28 @@ Python 标准库实现的 stdio MCP Server 提供 **16 个工具**，覆盖服�
 | `plugins/codex-companion/` | Antigravity 插件清单、Skill、双盲对齐指引、图标与 MCP 配置样例 |
 | `docs/` | Companion 架构速查卡、核心提示词资产库（`GOAL` / `Astra`）与下一代实时监听/审查顾问研发进展 |
 
-## 快速开始（Windows PowerShell）
+## 快速开始（免编译全平台）
 
-在仓库根目录运行以下命令。需要 Python 3.10+ 和 64 位 .NET Framework C# 编译器。真实对话还需要本机可用且已完成登录的 Codex。下面的步骤把代理和共享数据放在当前仓库的 `.local` 中，适合新建独立实例。
+**Linux、macOS 与 Windows 均开箱即用**，只需 **Python 3.10+**，不再需要编译 C# 或依赖 PowerShell（默认直接走纯 Python 标准库代理 `tools/companion/prompt_proxy.py`）。真实模型对话需要本机 `PATH` 中有已登录的 `codex`（或通过 `PROMPT_HELPER_REAL_CODEX` 指定路径）。
+
+```bash
+# 1. 运行健康检查与自动化测试（使用模拟后端，零编译）
+python3 -B tools/companion/health_check.py
+python3 -B -m unittest discover -s tools/companion/tests -p 'test_*.py'
+
+# 2. 初始化本地数据目录并启动副手与 Web 遥测控制台
+mkdir -p .local/data
+cp packages/explorer-ui/src/features/prompt-profiles/native-blocks.json .local/data/
+python3 -B tools/companion/companion.py --data-root .local/data serve --port 18765
+# 启动后在浏览器打开 http://127.0.0.1:18765/
+```
+
+> Windows 终端将 `python3` 替换为 `python` 即可。完整版本迭代记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+<details>
+<summary>可选：Windows 原生桌面贴边侧栏与 C# 代理编译</summary>
+
+如果你在 Windows 上希望启用无边框 DWM 贴边窗口、系统托盘或 C# 版 `prompt-proxy.exe`：
 
 ```powershell
 $local = New-Item -ItemType Directory -Force .local
@@ -101,16 +121,10 @@ $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 & $csc /nologo /codepage:65001 /target:exe /r:System.Web.Extensions.dll "/out:$env:PROMPT_HELPER_PROXY_EXE" (Resolve-Path tools/prompt-proxy/PromptProxy.cs).Path
 if ($LASTEXITCODE) { throw '代理编译失败' }
 Copy-Item packages/explorer-ui/src/features/prompt-profiles/native-blocks.json $data
-python -B tools/companion/health_check.py
-python -B -m unittest discover -s tools/companion/tests -p 'test_*.py'
-```
-
-测试使用临时目录和模拟的 app-server。要运行真实服务，在同一个 PowerShell 窗口中将下方路径换成本机的 Codex 可执行文件，再启动侧栏。
-
-```powershell
-$env:PROMPT_HELPER_REAL_CODEX = 'C:\path\to\codex.exe'
 .\tools\companion\Start-Companion.ps1 -DataRoot $env:PROMPT_HELPER_DATA_ROOT
 ```
+
+</details>
 
 要构建带原生 DPI 窗口的完整桌面包，还需要 Node.js 20.19+ 和与 `packages/explorer-ui/package.json` 版本一致的 Code-Codex 核心。在仓库根目录运行：
 

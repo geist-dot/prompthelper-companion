@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from typing import Any
@@ -147,12 +148,17 @@ def _project_read_files(project: str, operands: list[str]) -> list[Path]:
 
 
 class ProcessJob:
-    """Windows kernel Job Object ensuring entire child/grandchild tree exits on close/terminate."""
+    """Process-tree ownership: Windows Job Object on NT, process-group signaling on POSIX."""
 
     def __init__(self, proc: subprocess.Popen[bytes]):
         self.handle: int | None = None
         self.kernel = None
+        self.pgid: int | None = None
         if os.name != "nt":
+            try:
+                self.pgid = os.getpgid(proc.pid)
+            except OSError:
+                self.pgid = None
             return
         from ctypes import wintypes as w
 
@@ -207,11 +213,21 @@ class ProcessJob:
     def terminate(self) -> None:
         if self.handle and self.kernel:
             self.kernel.TerminateJobObject(self.handle, 1)
+        elif self.pgid is not None and os.name != "nt":
+            import signal
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(self.pgid, sig)
+                except ProcessLookupError:
+                    break
+                except OSError:
+                    break
 
     def close(self) -> None:
         if self.handle and self.kernel:
             self.kernel.CloseHandle(self.handle)
             self.handle = None
+        self.pgid = None
 
 
 def process_stamp(pid: int | None) -> str | None:
@@ -241,7 +257,31 @@ def process_stamp(pid: int | None) -> str | None:
             return str((values[0].dwHighDateTime << 32) | values[0].dwLowDateTime)
         finally:
             kernel.CloseHandle(handle)
-    return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return None
+    except PermissionError:
+        pass
+    stat_file = Path(f"/proc/{pid}/stat")
+    if stat_file.is_file():
+        try:
+            raw = stat_file.read_text(encoding="utf-8", errors="ignore")
+            after = raw[raw.rfind(")") + 2 :].split()
+            if after and after[0] == "Z":
+                return None
+            if len(after) > 19:
+                return f"posix:{pid}:{after[19]}"
+        except OSError:
+            return None
+    try:
+        out = subprocess.run(["ps", "-o", "state=,lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=2)
+        text = out.stdout.strip()
+        if not text or text.startswith("Z"):
+            return None
+        return f"posix:{pid}:{text}"
+    except Exception:
+        return f"posix:{pid}"
 
 
 def discover_codex_executable() -> str:
@@ -281,7 +321,10 @@ def discover_codex_executable() -> str:
 
 
 def app_server_command(proxy_exe: Path) -> list[str]:
-    command = [str(proxy_exe)]
+    if proxy_exe.suffix.lower() == ".py":
+        command = [sys.executable, "-B", "-u", str(proxy_exe)]
+    else:
+        command = [str(proxy_exe)]
     sandbox = os.environ.get("PROMPT_HELPER_WINDOWS_SANDBOX")
     if os.name == "nt" and sandbox:
         if sandbox not in {"mxc", "elevated", "unelevated"}:
@@ -336,8 +379,9 @@ class CompanionRunner:
             return self.real_codex_exe
 
     def _prepare_proxy(self) -> Path:
-        target_proxy = self.runtime_dir / "prompt-proxy.exe"
-        if not target_proxy.exists() or target_proxy.stat().st_size != self.proxy_src.stat().st_size:
+        target_name = "prompt_proxy.py" if self.proxy_src.suffix.lower() == ".py" else "prompt-proxy.exe"
+        target_proxy = self.runtime_dir / target_name
+        if not target_proxy.exists() or target_proxy.read_bytes() != self.proxy_src.read_bytes():
             shutil.copy2(self.proxy_src, target_proxy)
         cfg_path = self.runtime_dir / "proxy-config.json"
         cfg_path.write_text(
@@ -364,16 +408,18 @@ class CompanionRunner:
             env = os.environ.copy()
             env["CODEX_HOME"] = str(self.codex_home)
             env["PYTHONIOENCODING"] = "utf-8"
-            flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-            proc = subprocess.Popen(
-                app_server_command(proxy_exe),
-                cwd=str(self.runtime_dir),
-                env=env,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                creationflags=flags,
-            )
+            popen_kwargs: dict[str, Any] = {
+                "cwd": str(self.runtime_dir),
+                "env": env,
+                "stdin": subprocess.PIPE,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+            }
+            if os.name == "nt":
+                popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            else:
+                popen_kwargs["start_new_session"] = True
+            proc = subprocess.Popen(app_server_command(proxy_exe), **popen_kwargs)
             try:
                 job = ProcessJob(proc)
             except OSError:
@@ -445,17 +491,19 @@ class CompanionRunner:
             project = (self.store.get_thread(tid) or {}).get("project_path")
 
             def record_file(kind: str, raw: str) -> None:
-                path = ntpath.normpath(raw)
-                label = ntpath.basename(path) or "file"
-                if ntpath.isabs(path) and project:
+                is_win_style = ("\\" in raw) or bool(ntpath.splitdrive(raw)[0])
+                path_mod = ntpath if (os.name == "nt" or is_win_style) else os.path
+                path = path_mod.normpath(raw)
+                label = path_mod.basename(path) or "file"
+                if path_mod.isabs(path) and project:
                     try:
-                        path = ntpath.relpath(path, project)
+                        path = path_mod.relpath(path, project)
                     except ValueError:  # Different drive or UNC share
                         path = label
-                if ntpath.splitdrive(path)[0] or ntpath.isabs(path) or path.split(ntpath.sep)[0] == "..":
+                if path_mod.splitdrive(path)[0] or path_mod.isabs(path) or path.split(path_mod.sep)[0] == "..":
                     path = label
-                group = ntpath.basename(ntpath.dirname(path)) or "root"
-                rel_path = path.replace(ntpath.sep, "/")
+                group = path_mod.basename(path_mod.dirname(path)) or "root"
+                rel_path = path.replace(path_mod.sep, "/")
                 if status == "active":
                     ctx = self.store.record_context_files(tid, [rel_path], op="edit")
                     self.store.emit("context_read", {**ctx, "file": rel_path, "op": "edit"})

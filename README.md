@@ -1,6 +1,7 @@
 # PromptHelper Companion
 
 [![CI](https://github.com/geist-dot/prompthelper-companion/actions/workflows/ci.yml/badge.svg)](https://github.com/geist-dot/prompthelper-companion/actions/workflows/ci.yml)
+[![Platform: Linux | macOS | Windows](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-0078D6.svg)](#quick-start-zero-build--cross-platform)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![MCP 16 Tools](https://img.shields.io/badge/MCP-16%20Tools-008052.svg)](plugins/codex-companion/README.md)
@@ -63,7 +64,7 @@ While this lightweight edition isolates build threads from *post-hoc* audit thre
 
 ## How It Works: Proxy, MCP, Blind Alignment & Telemetry Sidebar
 
-- **Protocol Proxy & 16-Tool MCP Server**: `prompt-proxy.exe` proxies headless Codex `app-server` stdio streams and injects selected `profiles.json` instructions cleanly. The zero-dependency Python stdio MCP server exposes **16 tools** covering health/status, project discovery & registration, profile CRUD, permission presets, capability checks, two-sided **blind alignment** (`codex_align_start` / `codex_align_action`), thread start/resume/inspect/interrupt, and raw capture inspection.
+- **Protocol Proxy & 16-Tool MCP Server**: The pure-Python `prompt_proxy.py` (with an optional C# `PromptProxy.cs` for Windows desktop packaging) proxies headless Codex `app-server` stdio streams and injects selected `profiles.json` instructions cleanly with zero build steps. The zero-dependency Python stdio MCP server exposes **16 tools** covering health/status, project discovery & registration, profile CRUD, permission presets, capability checks, two-sided **blind alignment** (`codex_align_start` / `codex_align_action`), thread start/resume/inspect/interrupt, and raw capture inspection.
 - **Desktop Telemetry Sidebar**:
   - **Showcase Stage**: Industrial telemetry UI (dark obsidian & light alabaster themes, Windows DWM accent sync, Per-Monitor V2 DPI scaling, 320–640 DIPs docking, E-STOP pause/interrupt).
   - **FLOW & PRTS Storyboard**: Real-time SSE event visualization with smooth cubic Bézier topology, unwrapped read-only shell traces (`◉RD`), pan/zoom tactical camera, and live activity feed.
@@ -76,7 +77,7 @@ While this lightweight edition isolates build threads from *post-hoc* audit thre
 
 | Path | Contents |
 | --- | --- |
-| `tools/companion/` | Zero-dependency Python backend, 16-tool stdio MCP server, desktop sidebar UI, optional tray host, launcher scripts, and 22 unit/integration tests |
+| `tools/companion/` | Zero-dependency Python backend, cross-platform `prompt_proxy.py`, 16-tool stdio MCP server, web telemetry UI, optional Windows tray host, and tests |
 | `tools/mcp-bridge/` | Remote HTTP MCP bridge for non-local / web agents (OAuth 2.0 + PKCE, idempotent operation ledger, Cloudflare/Tailscale guides, and 75 tests) |
 | `tools/prompt-proxy/` | C# stdio protocol proxy, Windows launcher sources, and defaults |
 | `packages/explorer-ui/` | PromptHelper frontend, prompt profile manager, and native instruction blocks (`native-blocks.json`) |
@@ -87,9 +88,37 @@ While this lightweight edition isolates build threads from *post-hoc* audit thre
 
 ---
 
-## Quick Start (Windows PowerShell)
+## Quick Start (Zero-Build & Cross-Platform)
 
-Requires **Python 3.10+** and the built-in 64-bit **.NET Framework C# compiler** (`csc.exe`). Live sessions also require a signed-in local Codex runtime.
+Works out of the box on **macOS, Linux, and Windows** with only **Python 3.10+**—no C# compiler or PowerShell required. Live model turns require a signed-in local `codex` binary in your `PATH` (or via `PROMPT_HELPER_REAL_CODEX`).
+
+```bash
+# 1. Verify the pure-Python companion & prompt_proxy.py (mock backend, zero build)
+python3 -B tools/companion/health_check.py
+python3 -B -m unittest discover -s tools/companion/tests -p 'test_*.py'
+
+# 2. Initialize a local data folder and launch the companion server + web telemetry UI
+mkdir -p .local/data
+cp packages/explorer-ui/src/features/prompt-profiles/native-blocks.json .local/data/
+python3 -B tools/companion/companion.py --data-root .local/data serve --port 18765
+# Then open http://127.0.0.1:18765/ in your browser
+```
+
+*(On Windows, use `python` instead of `python3`.)*
+
+To run the optional remote OAuth 2.0 + PKCE MCP bridge tests (75 tests, cross-platform):
+
+```bash
+cd tools/mcp-bridge
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt   # Windows: .venv\Scripts\python.exe
+.venv/bin/python -B -m unittest discover -s . -p 'test_*.py'
+```
+
+<details>
+<summary>Optional: Windows Native Desktop Sidebar & C# Proxy Build</summary>
+
+On Windows, if you want the frameless DWM-themed side-docked window, tray icon, or compiled `prompt-proxy.exe`:
 
 ```powershell
 $local = New-Item -ItemType Directory -Force .local
@@ -98,27 +127,11 @@ $env:PROMPT_HELPER_DATA_ROOT = $data.FullName
 $env:PROMPT_HELPER_PROXY_EXE = Join-Path $local 'prompt-proxy.exe'
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 & $csc /nologo /codepage:65001 /target:exe /r:System.Web.Extensions.dll "/out:$env:PROMPT_HELPER_PROXY_EXE" (Resolve-Path tools/prompt-proxy/PromptProxy.cs).Path
-if ($LASTEXITCODE) { throw 'Proxy compilation failed' }
 Copy-Item packages/explorer-ui/src/features/prompt-profiles/native-blocks.json $data
-python -B tools/companion/health_check.py
-python -B -m unittest discover -s tools/companion/tests -p 'test_*.py'
-```
-
-The test suite runs against isolated temporary directories and a mock app-server (22 tests). To launch the live companion sidebar against your local Codex binary:
-
-```powershell
-$env:PROMPT_HELPER_REAL_CODEX = 'C:\path\to\codex.exe'
 .\tools\companion\Start-Companion.ps1 -DataRoot $env:PROMPT_HELPER_DATA_ROOT
 ```
 
-To test the optional remote MCP bridge (75 tests):
-
-```powershell
-cd tools/mcp-bridge
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -B -m unittest discover -s . -p 'test_*.py'
-```
+</details>
 
 ---
 

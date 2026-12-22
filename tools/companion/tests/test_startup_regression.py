@@ -33,6 +33,7 @@ class StartupRegression(unittest.TestCase):
         with mock.patch.object(companion_runner.os, "name", "nt"), mock.patch.object(companion_runner.subprocess, "CREATE_NO_WINDOW", 0, create=True), mock.patch.object(companion_runner.subprocess, "run", side_effect=subprocess.TimeoutExpired("ps", 1)), mock.patch.object(companion_runner.shutil, "which", return_value="fallback"), mock.patch.dict(os.environ, {"PROMPT_HELPER_REAL_CODEX": ""}):
             self.assertEqual(companion_runner.discover_codex_executable(), "fallback")
 
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell & Win32 launcher regression test")
     def test_powershell_start_stale_state_and_launcher_exit(self):
         import shutil
         with tempfile.TemporaryDirectory(prefix="companion launch space ") as tmp:

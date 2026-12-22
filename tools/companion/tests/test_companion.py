@@ -22,9 +22,69 @@ from companion_runner import CompanionRunner, process_stamp  # noqa: E402
 from companion_server import CompanionHTTPServer  # noqa: E402
 from companion_store import CompanionStore, WORK_PROFILE_ID  # noqa: E402
 
-PROXY_EXE = SOURCE_ROOT / "artifacts" / "prompt-proxy-test" / "proxy.exe"
-PROXY_EXE = Path(os.environ.get("PROMPT_HELPER_PROXY_EXE", PROXY_EXE))
+PROXY_EXE = Path(os.environ.get("PROMPT_HELPER_PROXY_EXE", COMPANION_DIR / "prompt_proxy.py"))
 BLOCKS_JSON = SOURCE_ROOT / "packages" / "explorer-ui" / "src" / "features" / "prompt-profiles" / "native-blocks.json"
+
+FAKE_BACKEND_PY = r'''#!/usr/bin/env python3
+import json
+import sys
+
+if hasattr(sys.stdin, "reconfigure"):
+    sys.stdin.reconfigure(encoding="utf-8")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+threads = {}
+n = 0
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if not isinstance(msg, dict) or "method" not in msg:
+        continue
+    method = msg["method"]
+    req_id = msg.get("id")
+    if req_id is None:
+        continue
+    p = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+    if method == "initialize":
+        emit({"id": req_id, "result": {"userAgent": "fake-codex/1.0"}})
+    elif method == "account/read":
+        emit({"id": req_id, "result": {"account": {"type": "chatgpt"}, "requiresOpenaiAuth": True}})
+    elif method == "model/list":
+        emit({"id": req_id, "result": {"data": [{"id": "gpt-5-codex"}]}})
+    elif method == "thread/start":
+        n += 1
+        tid = f"fake-thread-{n}"
+        threads[tid] = str(p["baseInstructions"]) if p.get("baseInstructions") is not None else "native"
+        emit({"id": req_id, "result": {"model": "gpt-5-codex", "thread": {"id": tid, "originator": "Codex Desktop"}}})
+    elif method == "thread/resume":
+        tid = str(p["threadId"])
+        if p.get("baseInstructions") is not None:
+            threads[tid] = str(p["baseInstructions"])
+        emit({"id": req_id, "result": {"thread": {"id": tid, "originator": "Codex Desktop"}}})
+    elif method == "turn/start":
+        tid = str(p["threadId"])
+        n += 1
+        turn_id = f"turn-{n}"
+        inputs = p.get("input") or []
+        prompt = str(inputs[0].get("text", "")) if inputs and isinstance(inputs[0], dict) else ""
+        emit({"id": req_id, "result": {"turn": {"id": turn_id, "status": "inProgress"}}})
+        reply = f"[FAKE_OK] base={threads.get(tid, '')} | echo={prompt}"
+        emit({"method": "item/agentMessage/delta", "params": {"threadId": tid, "delta": reply}})
+        emit({"method": "item/completed", "params": {"threadId": tid, "item": {"type": "agentMessage", "text": reply}}})
+        emit({"method": "thread/tokenUsage/updated", "params": {"threadId": tid, "tokenUsage": {"total": 42}}})
+        emit({"method": "turn/completed", "params": {"threadId": tid, "turn": {"id": turn_id, "status": "completed"}}})
+    elif method == "turn/interrupt":
+        emit({"id": req_id, "result": {"ok": True}})
+    else:
+        emit({"id": req_id, "result": {}})
+'''
 
 FAKE_BACKEND_CS = r"""
 using System;
@@ -104,10 +164,18 @@ class FakeAppServer {
 
 
 def compile_fake_backend(target_dir: Path) -> Path:
+    if PROXY_EXE.suffix.lower() == ".py" or os.name != "nt":
+        script = target_dir / "fake_app_server.py"
+        script.write_text(FAKE_BACKEND_PY, encoding="utf-8")
+        try:
+            script.chmod(0o755)
+        except OSError:
+            pass
+        return script
     cs = target_dir / "FakeAppServer.cs"
     exe = target_dir / "fake-app-server.exe"
     cs.write_text(FAKE_BACKEND_CS, encoding="utf-8")
-    csc = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
+    csc = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
     res = subprocess.run(
         [str(csc), "/nologo", "/target:exe", "/optimize+", "/r:System.Web.Extensions.dll", f"/out:{exe}", str(cs)],
         capture_output=True,

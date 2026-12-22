@@ -29,22 +29,27 @@ def default_data_root() -> Path:
     for parent in (here.parent, here.parent.parent):
         if (parent / "prompt-proxy.exe").exists():
             return (parent / "data").resolve()
-    return (Path.cwd() / "outputs" / "PromptHelper-无控制台版" / "data").resolve()
+    legacy = Path.cwd() / "outputs" / "PromptHelper-无控制台版" / "data"
+    if legacy.exists():
+        return legacy.resolve()
+    return (Path.cwd() / ".local" / "data").resolve()
 
 
 def default_proxy_exe(data_root: Path) -> Path:
     env = os.environ.get("PROMPT_HELPER_PROXY_EXE")
     if env:
         return Path(env).resolve()
+    here = Path(__file__).resolve().parent
     candidates = [
         data_root.parent / "prompt-proxy.exe",
-        Path(__file__).resolve().parent / "prompt-proxy.exe",
+        here / "prompt-proxy.exe",
         Path.cwd() / "outputs" / "PromptHelper-无控制台版" / "prompt-proxy.exe",
+        here / "prompt_proxy.py",
     ]
     for c in candidates:
         if c.exists():
             return c.resolve()
-    raise FileNotFoundError("Could not locate prompt-proxy.exe; specify --proxy-exe")
+    raise FileNotFoundError("Could not locate prompt_proxy.py or prompt-proxy.exe; specify --proxy-exe")
 
 
 def state_file_path(data_root: Path) -> Path:

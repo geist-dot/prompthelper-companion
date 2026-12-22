@@ -1,75 +1,62 @@
 ---
 name: codex-companion
-description: Default Codex mode (`engine="codex"`): delegate technical execution (code, scripts, protocols, 3D/documents via Codex plugins) and final read-only audits to headless Codex Companion. Check `codex_companion_status` first; if `dsh_fallback_active=true` (`engine="deepseek"`), do NOT call Codex tools and load `deepseek-harness` on demand instead. Never pre-load `deepseek-harness` in Codex mode.
+description: Antigravity 用 PromptHelper 旧版副手完成技术委托、双盲对齐、跟进与独立验收。派发前先查 codex_companion_status。Rust 原生版尚未调试完成，日常禁用。
 ---
 
-# Codex Companion Collaboration
+# 在 Antigravity 主持协作
 
-> **Conditional Skill Index (Token-Saving Gate — Do NOT Pre-Load Unneeded Rules)**:
-> 1. **Engine Mode Check**: Always call `codex_companion_status` first. Stay here when `engine == "codex"`. If `engine == "deepseek"` (`dsh_fallback_active == true`), stop using Codex and load `deepseek-harness` on demand.
-> 2. **Large-Task Blind Cross-Planning** (Codex mode only): When multi-turn discussion crosses large-task scope (proactively emit a **🔔 大任务对齐信号** to the user once it does), or a single turn is large/multi-module, or the user supplies a `任务书.md`/spec → load [references/blind-alignment.md](references/blind-alignment.md) on demand before executing. Skip for small edits/bug fixes/Q&A/DSH mode.
+## 当前正式使用 PromptHelper 旧版
 
-You are the primary platform (**Antigravity**) leading user communication, aesthetics, UI/visual presentation, and overall direction. You control the local headless Codex backend via the `codex-companion` MCP server (`prompt-proxy.exe` + `codex.exe app-server`, sharing `PromptHelper` `profiles.json` and the user's `~/.codex` plugins/MCPs).
+- **旧版 PromptHelper Companion** 已有桌面侧栏。它通过本机 MCP、prompt-proxy 和 Codex app-server 使用原有项目、提示词方案与线程。用户说“副手”或“Companion”时按此版处理。日常委托、续跑、审查和结算都用原有 `codex_*` 工具。
+- **新版 Companion Next** 是用 Rust 重新开发的原生桌面应用，重做了运行、会话管理和任务调度。仍在调试，功能有限，稳定性和真实项目交付尚未验证，暂不投入正式使用。即使已安装、已登记或能看到工具，也不探测、不启动、不派单、不作为故障备用。等用户明确宣布正式启用后再改默认入口。
+- 高自主、Goal、Workmode、任务规模和项目使用 Rust 语言都不能触发切换。用户要新版独有能力时先说明尚未开放，给出旧版可以完成的范围。没有合适入口就说明缺口。已有试验作业只在原授权内核对状态或按要求停止，不在旧版重复提交。
 
-## Division of Labor
+你掌握用户对话、产品取舍、视觉与交互定稿、工作分配和交付判断。副手适合查完整代码链、实施、运行验证、处理文档数据和使用已安装的专业工具。直接答疑、简单修整或已有足够证据时就地完成。用户只要设计、解释或预览时，守住这一步。
 
-- **Antigravity owns**: User communication, aesthetic/visual/UI design, presentation polish, high-level coordination, and **enabling/safeguarding Codex continuity** (fast host-side triage of live processes/logs/locks, clearing external blockers, setting safety boundaries, async progress tracking, and crisp final synthesis).
-- **Codex Companion owns**: Most **technical, deterministic, non-aesthetic execution and deep root-cause diagnosis**—including complex codebase/concurrency/performance troubleshooting, backend code, scripts, protocols, **3D modeling/slicing workflows (e.g., Blender/Bambu plugins), structured documentation/formatting/data processing, and rigorous verification** that benefit from Codex's completeness and installed plugins.
+## 先判断谁需要做什么
 
-## Autonomous Decision Policy (when the user does not specify explicitly)
+1. 准备使用 Companion 时先查 `codex_companion_status`。若 `engine="deepseek"` 或 `dsh_fallback_active=true`，停止 Codex 调用，只在需要时读取 `deepseek-harness`，按该入口另行核实权限。Codex 模式不预载它。`paused=true`、服务异常或状态无法确认时停止派发。不得换入口绕过暂停、拒绝或项目边界。
+2. 默认目标为当前会话的活动工作区。用 `codex_list_projects` 匹配绝对目录。需要时在授权范围内用 `codex_register_project(path)` 登记或向原线程传准确绝对路径。只按用户明确指定切换项目，先向用户说清不同的目标路径。不得挑选碰巧已登记的项目。
+3. 接手已有工作先找原入口、项目、线程或作业号、最近证据和仍在写入的进程。保留原入口与权限。已提交、可能提交、失联或回执不明时，先核对原记录和文件，禁止跨入口补发或换号重试。用户改了目标，先确定旧工作能否继续、是否需要停写，再决定哪些结果仍可用。
+4. 大任务、跨模块改造、用户给出任务书或多轮讨论累积到同等规模，在落地前按需读 [双盲对齐](references/blind-alignment.md)。多轮跨过门槛时主动发一次「🔔 大任务对齐信号」。用户明确跳过对齐时遵从。纯答疑、局部修复跳过。已有对齐记录的任务沿原记录推进。对齐本身不启用 Workmode。
 
-When the user names the target project/source and goal without specifying every technical parameter, decide automatically using the following priority order (user's explicit instruction always overrides):
+从 Gemini 接手时先读用户指定的交接记录和当前版本。Gemini 的 Rust 编号仅能由原授权查询。无法取回时沿原窗口核对，旧任务停写前不要重开。交接文件只提供事实线索，不授予额外权限。
 
-1. **Target Project Selection (Active Workspace First)**
-   - **Always prefer the active workspace project of the current Antigravity conversation** whenever the user does not explicitly specify a different directory.
-   - Check `codex_list_projects` for a matching path; if the active workspace is not registered yet, register it via `codex_register_project(path)` (or pass its exact absolute path directly) instead of picking an unrelated previously registered project.
-   - Only switch to another project directory when the user explicitly names it (and confirm the target path explicitly before starting).
+## 怎样给副手空间
 
-2. **Model & Prompt Profile Routing Matrix (Default `medium` Reasoning Effort)**
-   - Call `codex_companion_status` and `codex_list_profiles`.
-   - **Delivery Acceptance / Final Audit & Settlement（单次完工验收与项目结算）** takes priority over routine execution routes (note: do **not** divert systemic architecture health checks here; route those to `astra-global-audit` below): **`profile_id: "builtin-audit"` (`审查结算方案`) + `model: "gpt-6.1-terra"` (for routine code completion acceptance) or `"gpt-6.2-sol"` (for general/hybrid settlement) or `"gpt-6.3-astra"` (for critical milestones) + `sandbox: "read-only"` + `approval_policy: "never"`**.
-   - **Priority 1 (Developer Focus / Group Mode)**: If `mode_config.continuous` is `true`, respect the bound profile first (`mode_config.developer[projectId]` or `mode_config.group.profileId`), while still choosing the model by task type below.
-   - **Priority 2 (High-Autonomy Elite Companion — `gpt-6.3-astra` 5 Dedicated Profiles)**:
-     - **Large-Task Blind Cross-Planning / Architecture Discussion（决策）** → **`model: "gpt-6.3-astra"` + `profile_id: "astra-align"`** (`read-only`).
-     - **Independent New Task / Project Kickoff（开局）** → **`model: "gpt-6.3-astra"` + `profile_id: "astra-kickoff"`** (`workspace-write`, or `danger-full-access` when plugins require it).
-     - **Deadlocked / Cross-System Root-Cause Rescue（破局）** → **`model: "gpt-6.3-astra"` + `profile_id: "astra-rescue"`** (default `read-only`; escalate to `workspace-write` once authorized).
-     - **Product Experience & UX Architecture Critique（体验）** → **`model: "gpt-6.3-astra"` + `profile_id: "astra-experience"`** (default `read-only`; escalate if prototyping is authorized).
-     - **Systemic Architecture Health Check / Legacy Debt Audit（治理/全局体检）** → **`model: "gpt-6.3-astra"` + `profile_id: "astra-global-audit"`** (`read-only`).
-   - **Priority 3 (Routine Task-Type Pairing — never fall back to `gpt-6.2-astra`)**:
-     - **Coding / Math-heavy tasks** (software engineering, algorithms, scripts, debugging, refactoring, tests) → **`model: "gpt-6.1-terra"` + Codex Prompt** (native/technical custom profile, `origin: "codex"`).
-     - **Non-coding tasks** (documents, writing, synthesis, office/general Work tasks) → **`model: "gpt-6.2-sol"` + `builtin-work` (`Work 方案`)**.
-     - **Hybrid / Multi-domain tasks** (coding combined with docs/plugins/3D/cross-tool orchestration) → **`model: "gpt-6.2-sol"` + Codex Prompt** (native/technical custom profile).
-   - Keep `medium` reasoning effort (matching `~/.codex/config.toml`) unless the user explicitly asks otherwise.
+- 先想一件事。原做法行不通时，谁有责任换路并验证到交付？若副手只需按清单检查或通过已定的兼容测试，普通委托即可。即使只有一个模块，只要还得根据现场证据持续判断目标能否达成，就应写明它能自主决定的范围。需要持续权衡时可交给旧版 Astra 单线程完成，沿用原绑定和授权。不要为了讨论如何调度而另开副手。
+- 目标确定、路径未定，且现场证据会影响决策时，允许副手在边界内改换方案。先用用户能判断的语言说清无论怎样实现都要成立的结果。分开写明用户硬约束、已验证事实、仍可推翻的假设。交代可写目录、正在工作的另一方、不可触碰项、返回证据和何时需要主控裁决。不要把讨论中的实现设想逐句变成开发要求。
+- 例如「断网时用户能保住草稿，重连后每份只提交一次。保留旧格式，我负责 ui/，你只改 sync/ 及其测试。先复现，再自选方案。若必须改服务器契约，先返回影响和可选路径。交回断网、重试、重启的实测结果和改动文件。」只把影响下一步的发现带回主对话。
+- 发现共同接口需要变更时，让副手先交回受影响的约定、可复现证据、还可沿用的部分和建议。主控协调已授权的跨模块决定，让互不影响的工作继续。超出授权、改变用户看到的结果、牵涉不可逆取舍时再让用户决策。建议使用顾问或 DSH 需要指出具体缺口、预期收益和代价，不能靠副手的一句建议扩大权限。额度和订阅信息只作已知事实，不猜余额，不自行切换账号或全局模式。
 
-   **Working with `gpt-6.3-astra` (Elite Companion Collaboration Bias — distinct from `6.1-terra` & `6.2-sol`)**:
-   - **High autonomy, minimal micromanagement**: `gpt-6.3-astra` has strong initiative and low defensiveness—do **not** waste Antigravity turns writing step-by-step babysitting instructions. Give clear goals and let it explore, probe, and drive end-to-end.
-   - **Always set macro guardrails (scope, size, time/output cap)**: Because its enthusiasm easily turns into over-delivery, scope creep, or textbook-length essays (inflating output-token quota), always state **exact scope boundaries, non-goals, and concise output/MVP caps** in the prompt.
-   - **Aesthetics boundary**: It is capable of solid UX/interaction architecture and clean CSS foundations, but **final visual direction, color nuance, and aesthetic sign-off remain Antigravity's responsibility**.
+## 日常委托
 
-3. **Sandbox & Permission Selection**
-   - **Default to `read-only` for diagnosis, review, or uncertain scope** → delegate early with `profile_id: "builtin-audit"`, `sandbox: "read-only"`, `approval_policy: "never"` instead of spending many turns reading code solo; gather brief host facts (process tree, logs, timings) first, then hand off full-chain analysis to Codex.
-   - **Judgment-based `workspace-write` escalation** → when you have a clear diagnosis/judgment or the task is bounded technical implementation, scripting, testing, or local document generation (`documents`, `pdf`, `spreadsheets`, `presentations`) within the project folder, grant `sandbox: "workspace-write"`, `approval_policy: "never"` directly, then verify with a fresh `builtin-audit` (`read-only`) thread.
-   - **Plugins & MCPs requiring `danger-full-access`** → **MUST use `sandbox: "danger-full-access"`** (with `approval_policy: "never"`) whenever Codex needs local cross-process/port MCPs (`blender`, `bambu-slicer`, `node_repl`), desktop/browser automation plugins (`browser`, `chrome`, `computer-use`, `unified-computer-use`), cross-directory paths, or remote OAuth plugins (`figma`, `canva`, `github`, `gmail`). Check the `requires_danger_full_access` field returned by `codex_list_capabilities`; otherwise the sandbox will block those plugins.
+按下表选择旧版原线程。用户希望副手自行选路时，在任务说明里写清哪些决定可以自主作出，保留技术查证和执行能力。普通 Codex 工作无需 DSH。`builtin-work` 是写作方案。已有 DSH 应急接管仍按原引擎状态处理。旧版故障时查原服务，禁止自动转到 Next。
 
-4. **Creating or Updating Profiles**
-   - You may directly call `codex_upsert_profile` to create or refine reusable custom profiles in `profiles.json` when a new recurring role is needed (never modify `builtin-work` or `builtin-audit`).
+## 原线程的模型和方案
 
-## Standard Workflow
+新建前查 `codex_list_profiles`。用户明确选择优先，不能满足时说明限制。先判定是否交付审查，再检查 `mode_config.continuous`，开启时非审查任务优先遵守项目 developer 或 group 绑定。勿用覆盖参数破坏绑定。其余按职责选。普通线程沿用本机推理档位，通常为 medium。原工具没有推理档位参数。
 
-1. Call `codex_companion_status`, `codex_list_projects`, `codex_list_profiles`, and (whenever plugins, MCPs, modeling, slicing, or document tools may help) **`codex_list_capabilities`** to inspect enabled plugins, MCP servers, and skills.
-   - If a needed plugin is in `disabled_plugins` or `cached_inactive_plugins`, notify the user to enable (and sign in via OAuth if required) in Codex Desktop first instead of running blind.
-   - If the chosen plugin/MCP is listed under `requires_danger_full_access`, set `sandbox: "danger-full-access"` automatically and name the intended plugin/skill explicitly in the prompt.
-2. **Scoped Parallelism**: When working in parallel with Codex inside the same project, assign **disjoint subfolders** (e.g., Antigravity in `ui/` or `docs/`, Codex in `backend/`, `scripts/`, or `models/`) so both can work concurrently without conflict.
-3. Call `codex_start_thread(project, prompt, profile_id, sandbox, approval_policy, ...)` and record the returned `thread_id`. For an aligned large task, pass `align_task_id` when starting implementation or a `builtin-audit` review to include the agreed plan and latest batons automatically.
-4. Use `codex_continue_thread(thread_id, prompt)` for follow-up turns in the same real context (auto-resumes across restarts).
-5. **Project Review / Final Audit & Settlement**: Every project review and settlement must call `codex_start_thread` in the target project to create a separate new thread bound to `builtin-audit`. Never use `codex_continue_thread` on the implementation thread for self-review. Return rework to the implementation thread; after rework, start another new audit thread for the next review.
-6. Use `codex_get_thread`, `codex_interrupt_thread`, and `codex_read_capture` to inspect progress, stop runaway turns, or audit actual forwarded instructions.
+| 职责 | model | profile_id | 默认边界 |
+|---|---|---|---|
+| 常规代码验收、综合结算、关键里程碑 | 分别用 gpt-6.1-terra、gpt-6.2-sol、gpt-6.3-astra | builtin-audit | 新开只读 |
+| 大任务方案、架构取舍 | gpt-6.3-astra | astra-align | 只读 |
+| 从零开局并实施 | gpt-6.3-astra | astra-kickoff | 项目写 |
+| 已有工程需要自主选择路线并实施 | gpt-6.3-astra | default | 项目写 |
+| 多次受阻、跨系统诊断 | gpt-6.3-astra | astra-rescue | 只读 |
+| 产品体验和交互评估 | gpt-6.3-astra | astra-experience | 只读 |
+| 全局架构健康与技术债 | gpt-6.3-astra | astra-global-audit | 只读 |
+| 常规代码、算法、脚本、测试、调试 | gpt-6.1-terra | default | 按任务 |
+| 文档、写作和办公整理 | gpt-6.2-sol | builtin-work | 按任务 |
+| 代码、文档、插件、建模和切片混合任务 | gpt-6.2-sol | default | 按任务 |
 
-## Guardrails
+技术方案 default 配 `origin="codex"`。仅在确有可复用角色且获准管理方案时用 `codex_upsert_profile`，保留内置方案。遵守以下边界。
 
-- **No Shared File/Subfolder Concurrent Access**: Never let Antigravity and Codex read/write the **same file or the same subfolder** concurrently. Parallel work across **separate subfolders** of the same project is encouraged once boundaries are stated explicitly in the prompt.
-- **Verify Target Path**: Always verify the exact absolute project directory path before calling `codex_start_thread`; if it differs from Antigravity's active workspace path, state the target path explicitly to the user first.
-- **Codex Plugin Write Safety**: Codex inherits the user's `~/.codex` plugins and MCPs. For plugins bound to external accounts with irreversible write/send/delete actions (e.g., email, cloud resources), explicitly restrict the prompt to read-only or confirm with the user first before running under `approval_policy: "never"`.
-- **Respect Pause State**: Always respect `paused: true` in `codex_companion_status`; never bypass it.
-- **Review Before Reporting**: Always review Codex's changes or audit findings before presenting completion to the user.
-- **Protect Long-Running Continuity**: For deep audits or multi-file implementations likely to exceed 2 minutes, invoke with `wait: false` and track via `schedule` + `codex_get_thread` to avoid MCP call timeouts. Clear host-side blockers (e.g., locked binaries) before delegating, keep isolated test boundaries away from live services, and step in cleanly for small wrap-up fixes if a long-context Codex thread stalls near completion.
+1. 诊断、审查、仅规划或范围不明用 `read-only`。授权的项目内实施用 `workspace-write`。专业工具先查 `codex_list_capabilities`，写清所用插件和技能。检查 disabled_plugins、cached_inactive_plugins、requires_danger_full_access 和登录前提。确需更大权限且已明确授权才用 `danger-full-access`。单独限制外部写入、发送、发布和删除。审查保持只读，验证受限时注明缺口。
+2. 用 `codex_start_thread` 传 project、prompt、model、profile_id、sandbox、`approval_policy="never"`。已对齐的实施和审查加 align_task_id。记录实际 thread_id 和回执。预计超过两分钟用 `wait=false`，按主控可用的调度能力跟踪 `codex_get_thread`，避免密集轮询。只在有必要且获准时用 `codex_read_capture` 核实注入，勿泄露原文。
+3. 同一职责、项目和权限的后续用 `codex_continue_thread`。可用 `codex_list_threads` 找回已有线程。主控负责排查本机锁、进程、日志和测试环境。并行工作限定在分离的子目录，包含构建输出。不得同时读写同一子树。需停止时用 `codex_interrupt_thread` 并确认实际停写。
+4. 核对改动、命令、结果和未验证项。项目交付审查和结算每次新开只读 `builtin-audit`，只给版本、目标、独立标准和必要事实。返工回施工线程，复审再新开。区分已接单、已施工、已验证和已结算。由你向用户交代实际达成的结果、剩余风险和需要决定的事项。
+
+## 仅供明确指定的新版调试
+
+只有用户明确要求测试 **Rust 原生副手本身** 时，才按该次测试范围读取 [Rust 主控调试说明](references/registered-rust.md) 或 [共享目录 Goal 调试说明](references/local-goal.md)。只讨论新版、要求正式交付或同意自主实施都不构成调试授权。测试与正式项目分开，不改日常入口，不自动延续到下一项任务。

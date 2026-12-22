@@ -1,7 +1,7 @@
 # 演进目标与研发进展：在途施工监听、审查顾问与低延迟并行底座
 
 > 本文档公开记录本团队在轻量版 `PromptHelper Companion` 之外，围绕下一代原生 Rust 实验线（`NEXT Forge` / `NEXT Native`）的架构目标、阶段性实证数据与尚未解决的公开瓶颈。  
-> 相关 Rust 原生工程仍在独立演进与验证阶段，暂不并入本仓库的轻量主线，以免增加普通用户的编译与配置门槛。
+> **完整 Rust 预览源码、定制核心补丁（`codex-forge.patch`）、测试脚本与离线复盘页面已单独开源至 [`geist-dot/next-forge`](https://github.com/geist-dot/next-forge)**，与本轻量主线仓库保持独立，以免增加普通用户的编译与配置门槛。
 
 ---
 

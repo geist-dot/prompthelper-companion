@@ -1,9 +1,9 @@
 # PromptHelper Companion
 
+[![CI](https://github.com/geist-dot/prompthelper-companion/actions/workflows/ci.yml/badge.svg)](https://github.com/geist-dot/prompthelper-companion/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![MCP 16 Tools](https://img.shields.io/badge/MCP-16%20Tools-008052.svg)](plugins/codex-companion/README.md)
-[![Automated Tests](https://img.shields.io/badge/Tests-97%20Passing%20(Local)-008052.svg)](#quick-start-windows-powershell)
 
 **English** | [简体中文](README.zh-CN.md)
 

@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  companion-tests:
+    name: Companion & Proxy (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile prompt-proxy.exe and run 22 companion tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $local = New-Item -ItemType Directory -Force .local
+          $data = New-Item -ItemType Directory -Force (Join-Path $local 'data')
+          $proxy = Join-Path $local 'prompt-proxy.exe'
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          & $csc /nologo /codepage:65001 /target:exe /r:System.Web.Extensions.dll "/out:$proxy" (Resolve-Path tools/prompt-proxy/PromptProxy.cs).Path
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to compile prompt-proxy.exe' }
+          Copy-Item packages/explorer-ui/src/features/prompt-profiles/native-blocks.json $data
+          $env:PROMPT_HELPER_DATA_ROOT = $data.FullName
+          $env:PROMPT_HELPER_PROXY_EXE = (Resolve-Path $proxy).Path
+          python -B tools/companion/health_check.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B -m unittest discover -s tools/companion/tests -p 'test_*.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  mcp-bridge-tests:
+    name: Remote MCP Bridge (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install bridge dependencies
+        working-directory: tools/mcp-bridge
+        run: python -m pip install -r requirements.txt
+
+      - name: Run 75 MCP bridge tests
+        working-directory: tools/mcp-bridge
+        run: python -B -m unittest discover -s . -p 'test_*.py' -v

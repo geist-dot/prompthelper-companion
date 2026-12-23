@@ -2,6 +2,17 @@
 
 All notable changes to **PromptHelper Companion** are documented in this file.
 
+## [v0.3.1] - 2026-12-23
+
+### Added
+- **Standalone pre-conversation injection test (`tools/companion/try_injection.py`)**: Zero-dependency A/B check running through the real pure-Python `prompt_proxy.py` without MCP or plugin setup. Default mock mode finishes in ~3 seconds at zero API cost and shows exact `thread/start` wire changes; `--live` runs isolated temp-sandbox comparisons (`goal-dialogue`, `goal-delegated`, or `audit`) against your locally signed-in `codex` and reports file diffs objectively.
+- **One-command doctor & confirmed setup (`tools/companion/setup.py`)**: Pure Python 3.10+ script that checks Python, companion files, proxy, `native-blocks.json`, and local Codex availability, supports strictly read-only `--check` / `--dry-run`, asks explicit confirmation before creating local data files (never touching `~/.gemini` without `--install-antigravity-plugin` or separate confirmation), and prints a universal `mcpServers` JSON snippet populated with resolved absolute paths for Antigravity, Claude Code, Cursor, Windsurf, or any stdio MCP client.
+- **Onboarding script tests (`tools/companion/tests/test_onboarding_scripts.py`)**: Covers `try_injection.py` (`goal-dialogue` and `audit` mock runs), read-only `setup.py --check`, and `setup.py --yes` local initialization without modifying user plugin directories.
+
+### Changed
+- Streamlined Quick Start in both `README.md` and `README.zh-CN.md` to a 2-command 5-minute onboarding flow.
+- Updated GitHub Actions CI to use `actions/checkout@v7`, pin macOS testing to `macos-15-intel` (avoiding macOS ARM64 queue congestion), and execute explicit `try_injection.py --json` and `setup.py --check --json` smoke checks.
+
 ## [v0.3.0] - 2026-12-22
 
 ### Added

@@ -30,8 +30,8 @@ Plenty of tools already pass messages from Agent A to Agent B. In real work, **c
 
 | What you want to solve | Where to start | Extra dependencies | Best for |
 | --- | --- | --- | --- |
-| **1. Reuse our tested prompt assets directly** (`GOAL` paradigm, independent audit, 5 Astra specialist profiles) | [docs/profiles/](docs/profiles/README.md) | None (plain cross-host text, copy & use anywhere) | Anyone wanting to tame proactive coding models or improve AI decision hygiene |
-| **2. Coordinate local quotas across two agents** (Antigravity controlling local Codex + real-time telemetry sidebar) | `tools/companion/` + `plugins/codex-companion/` | Zero third-party Python packages (Python 3.10+ & local Codex) | Users who want both local agents collaborating right away |
+| **1. Test pre-conversation injection first** (real `prompt_proxy.py` wire A/B check, zero MCP/plugin setup) | `tools/companion/try_injection.py` + [docs/profiles/](docs/profiles/README.md) | None (pure Python 3.10+ stdlib; `--live` uses local Codex) | Anyone wanting proof in 3 seconds—or a live A/B test—before configuring anything |
+| **2. Coordinate local quotas across two agents** (one-command doctor/setup + universal MCP config + telemetry sidebar) | `tools/companion/setup.py` + `plugins/codex-companion/` | Zero third-party Python packages (Python 3.10+ & local Codex) | Users who want both local agents collaborating right away |
 | **3. Connect non-local / web agents safely** (Gemini Web / Gemini Enterprise via OAuth 2.0 + PKCE) | [tools/mcp-bridge/](tools/mcp-bridge/README.md) | Lightweight Python venv + Cloudflare Tunnel or Tailscale Funnel | Users who want remote or browser-based agents to access approved local workflows |
 
 ---
@@ -77,7 +77,7 @@ While this lightweight edition isolates build threads from *post-hoc* audit thre
 
 | Path | Contents |
 | --- | --- |
-| `tools/companion/` | Zero-dependency Python backend, cross-platform `prompt_proxy.py`, 16-tool stdio MCP server, web telemetry UI, optional Windows tray host, and tests |
+| `tools/companion/` | Zero-dependency Python backend, cross-platform `prompt_proxy.py`, standalone `try_injection.py` A/B check & `setup.py` wizard, 16-tool stdio MCP server, web telemetry UI, optional Windows tray host, and tests |
 | `tools/mcp-bridge/` | Remote HTTP MCP bridge for non-local / web agents (OAuth 2.0 + PKCE, idempotent operation ledger, Cloudflare/Tailscale guides, and 75 tests) |
 | `tools/prompt-proxy/` | C# stdio protocol proxy, Windows launcher sources, and defaults |
 | `packages/explorer-ui/` | PromptHelper frontend, prompt profile manager, and native instruction blocks (`native-blocks.json`) |
@@ -88,20 +88,29 @@ While this lightweight edition isolates build threads from *post-hoc* audit thre
 
 ---
 
-## Quick Start (Zero-Build & Cross-Platform)
+## Quick Start (5-Minute Onboarding, Zero-Build & Cross-Platform)
 
-Works out of the box on **macOS, Linux, and Windows** with only **Python 3.10+**—no C# compiler or PowerShell required. Live model turns require a signed-in local `codex` binary in your `PATH` (or via `PROMPT_HELPER_REAL_CODEX`).
+Works out of the box on **macOS, Linux, and Windows** with only **Python 3.10+**—no C# compiler, PowerShell, or manual JSON path editing required. Live model turns require a signed-in local `codex` binary in your `PATH` (or via `PROMPT_HELPER_REAL_CODEX`).
 
 ```bash
-# 1. Verify the pure-Python companion & prompt_proxy.py (mock backend, zero build)
-python3 -B tools/companion/health_check.py
-python3 -B -m unittest discover -s tools/companion/tests -p 'test_*.py'
+# 1. Verify pre-conversation prompt injection via the real prompt_proxy.py (mock, zero API cost, ~3s)
+python3 -B tools/companion/try_injection.py
+#    Have local Codex signed in? Run a real A/B behavioral test in isolated temp sandboxes:
+#    python3 -B tools/companion/try_injection.py --live --profile goal-dialogue
+#    python3 -B tools/companion/try_injection.py --live --profile audit
 
-# 2. Initialize a local data folder and launch the companion server + web telemetry UI
-mkdir -p .local/data
-cp packages/explorer-ui/src/features/prompt-profiles/native-blocks.json .local/data/
+# 2. One-command doctor, confirmed local setup, and auto-generated universal MCP JSON
+python3 -B tools/companion/setup.py --check   # Read-only preview (writes nothing)
+python3 -B tools/companion/setup.py           # Confirms permissions, initializes .local/data, prints mcpServers JSON
+```
+
+Once `setup.py` finishes, launch the web telemetry UI or run the full automated test suite:
+
+```bash
 python3 -B tools/companion/companion.py --data-root .local/data serve --port 18765
 # Then open http://127.0.0.1:18765/ in your browser
+
+python3 -B -m unittest discover -s tools/companion/tests -p 'test_*.py'
 ```
 
 *(On Windows, use `python` instead of `python3`.)*
@@ -137,10 +146,10 @@ Copy-Item packages/explorer-ui/src/features/prompt-profiles/native-blocks.json $
 
 ## Connecting Agents
 
-### 1. Local Controller: Antigravity
-1. Copy `plugins/codex-companion` into your Antigravity plugins directory (on Windows: `$env:USERPROFILE\.gemini\config\plugins`).
-2. Copy `mcp_config.json.example` to `mcp_config.json` and fill in absolute paths for Python, `tools/companion/companion_mcp.py`, and your shared data directory.
-3. Reload the plugin and run `codex_companion_status`, `codex_list_projects`, and `codex_list_profiles` to verify connectivity. See [plugins/codex-companion/README.md](plugins/codex-companion/README.md) for the complete 16-tool reference.
+### 1. Local Controllers: Antigravity, Claude Code, Cursor & Any Stdio MCP Client
+Running `python3 -B tools/companion/setup.py` automatically emits a ready-to-paste `mcpServers` JSON block populated with your machine's real absolute paths (`sys.executable`, `tools/companion/companion_mcp.py`, and `.local/data`).
+
+For **Antigravity** specifically, pass `--install-antigravity-plugin` (or confirm the separate interactive prompt) to sync `plugins/codex-companion` and write `mcp_config.json` into `~/.gemini/config/plugins/codex-companion`. Reload the plugin and run `codex_companion_status`, `codex_list_projects`, and `codex_list_profiles` to verify connectivity. See [plugins/codex-companion/README.md](plugins/codex-companion/README.md) for the complete 16-tool reference.
 
 ### 2. Non-Local / Web Agents (Gemini Web & Gemini Enterprise)
 1. In `tools/mcp-bridge/`, copy `.env.example` to `.env` (`MCP_STDIO_CWD=../companion` points directly to this repo's companion by default) and set random values for `OAUTH_CLIENT_SECRET`, `APPROVE_PASSWORD`, and your tunnel HTTPS `PUBLIC_BASE_URL`.

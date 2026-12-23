@@ -26,8 +26,8 @@ PromptHelper Companion 是一套**面向日常使用者的轻量化多智能体�
 
 | 使用场景 | 推荐入口 | 需要额外安装 | 适合谁 |
 | --- | --- | --- | --- |
-| **1. 直接拿走专业提示词资产**（`GOAL` 思维范式、独立审查、Astra 五套专业方案） | [docs/profiles/](docs/profiles/README.md) | 零安装（跨宿主纯文本，可独立复制使用） | 想先驯服高主动性模型、或把这些提示词融入自己工作流的任何人 |
-| **2. 本地双端协作、共用两边额度**（Antigravity 调本机 Codex + 实时遥测侧栏） | `tools/companion/` + `plugins/codex-companion/` | 零第三方 Python 依赖（仅需 Python 3.10+ 与本机 Codex） | 想立刻在本机把两边额度配合起来用的用户 |
+| **1. 先亲手验证「对话前协议注入」**（走真实 `prompt_proxy.py` 做 A/B 对照，无需配 MCP 或插件） | `tools/companion/try_injection.py` + [docs/profiles/](docs/profiles/README.md) | 零安装（仅需 Python 3.10+ 标准库；加 `--live` 调本机 Codex） | 想先用 3 秒看清协议帧变化、或用真机对照后再决定是否配置完整环境 |
+| **2. 本地双端协作、共用两边额度**（一条命令完成体检、权限确认与通用 MCP 配置） | `tools/companion/setup.py` + `plugins/codex-companion/` | 零第三方 Python 依赖（仅需 Python 3.10+ 与本机 Codex） | 想立刻在本机把两边额度配合起来用的用户 |
 | **3. 让非本地 / 网页端 Agent 用上本机副手**（Gemini 网页版 / Enterprise 经 OAuth 2.0 + PKCE 安全接入） | [tools/mcp-bridge/](tools/mcp-bridge/README.md) | 轻量 Python 虚拟环境 + Cloudflare Tunnel 或 Tailscale Funnel | 需要在网页端或跨设备调用本机项目与副手的用户 |
 
 ## 核心提示词资产库（开放可自由编排）
@@ -80,7 +80,7 @@ Python 标准库实现的 stdio MCP Server 提供 **16 个工具**，覆盖服�
 
 | 路径 | 内容 |
 | --- | --- |
-| `tools/companion/` | Python 服务、stdio MCP（16 工具）、桌面侧栏静态页面、可选托盘宿主、启动脚本与测试 |
+| `tools/companion/` | Python 服务、跨平台 `prompt_proxy.py`、独立注入对照脚本 `try_injection.py` 与引导脚本 `setup.py`、stdio MCP（16 工具）、桌面侧栏静态页面、可选托盘宿主与测试 |
 | `tools/mcp-bridge/` | 面向非本地 / 网页端 Agent（如 Gemini）的远程 HTTP MCP 桥接器（OAuth 2.0 + PKCE + 隧道指引 + 测试） |
 | `tools/prompt-proxy/` | C# 代理、Windows 启动器源码和默认配置 |
 | `packages/explorer-ui/` | PromptHelper 前端、提示词方案与新建对话适配层 |
@@ -89,20 +89,29 @@ Python 标准库实现的 stdio MCP Server 提供 **16 个工具**，覆盖服�
 | `plugins/codex-companion/` | Antigravity 插件清单、Skill、双盲对齐指引、图标与 MCP 配置样例 |
 | `docs/` | Companion 架构速查卡、核心提示词资产库（`GOAL` / `Astra`）与下一代实时监听/审查顾问研发进展 |
 
-## 快速开始（免编译全平台）
+## 快速开始（免编译全平台 · 5 分钟上手）
 
-**Linux、macOS 与 Windows 均开箱即用**，只需 **Python 3.10+**，不再需要编译 C# 或依赖 PowerShell（默认直接走纯 Python 标准库代理 `tools/companion/prompt_proxy.py`）。真实模型对话需要本机 `PATH` 中有已登录的 `codex`（或通过 `PROMPT_HELPER_REAL_CODEX` 指定路径）。
+**Linux、macOS 与 Windows 均开箱即用**，只需 **Python 3.10+**，无需编译 C#、PowerShell 或手动拼接 JSON 绝对路径（默认直接走纯 Python 标准库代理 `tools/companion/prompt_proxy.py`）。真实模型对话需要本机 `PATH` 中有已登录的 `codex`（或通过 `PROMPT_HELPER_REAL_CODEX` 指定路径）。
 
 ```bash
-# 1. 运行健康检查与自动化测试（使用模拟后端，零编译）
-python3 -B tools/companion/health_check.py
-python3 -B -m unittest discover -s tools/companion/tests -p 'test_*.py'
+# 1. 先验证「对话前协议注入」：零额度 3 秒跑通真实 prompt_proxy.py 的 A/B 协议帧对照
+python3 -B tools/companion/try_injection.py
+#    本机已登录 Codex 时，可加 --live 在隔离临时目录跑真机行为对照：
+#    python3 -B tools/companion/try_injection.py --live --profile goal-dialogue
+#    python3 -B tools/companion/try_injection.py --live --profile audit
 
-# 2. 初始化本地数据目录并启动副手与 Web 遥测控制台
-mkdir -p .local/data
-cp packages/explorer-ui/src/features/prompt-profiles/native-blocks.json .local/data/
+# 2. 一条命令完成环境体检、用户确认权限、初始化 .local/data，并输出填好绝对路径的通用 MCP JSON
+python3 -B tools/companion/setup.py --check   # 纯只读预览，不写入任何文件
+python3 -B tools/companion/setup.py           # 确认后初始化并打印通用 mcpServers 配置
+```
+
+完成初始化后即可启动 Web 遥测控制台或运行完整测试：
+
+```bash
 python3 -B tools/companion/companion.py --data-root .local/data serve --port 18765
 # 启动后在浏览器打开 http://127.0.0.1:18765/
+
+python3 -B -m unittest discover -s tools/companion/tests -p 'test_*.py'
 ```
 
 > Windows 终端将 `python3` 替换为 `python` 即可。完整版本迭代记录见 [CHANGELOG.md](CHANGELOG.md)。
@@ -137,12 +146,11 @@ node scripts/build-prompt-only.mjs
 
 打包脚本默认查找本机安装的核心，也接受 `-CoreRoot` 指向匹配的便携核心。打包后用 `PromptHelper.exe` 启动提示词代理界面，用 `PromptHelperCompanion.exe` 打开遥测窗口。若希望两个界面共享方案，请让插件指向该桌面包的 `data` 目录。
 
-## 连接 Antigravity
+## 连接本地主控（Antigravity / Claude Code / Cursor 等通用 MCP 客户端）
 
-1. 将 `plugins/codex-companion` 复制到 Antigravity 的插件目录（Windows 默认位于 `$env:USERPROFILE\.gemini\config\plugins` 下）。
-2. 在安装好的插件目录中将 `mcp_config.json.example` 复制为 `mcp_config.json`。依次将 `<PYTHON_EXECUTABLE>`、`<PATH_TO_COMPANION_MCP_PY>`、`<PATH_TO_SHARED_DATA>` 替换为 Python、这个版本的 `companion_mcp.py` 和共享数据目录的绝对路径。JSON 路径可使用正斜杠。
-3. 如果代理放在数据目录的父目录，服务会自动找到它。自定义布局可在样例的 `env` 中设置 `PROMPT_HELPER_PROXY_EXE` 和 `PROMPT_HELPER_REAL_CODEX`。从桌面启动的 Antigravity 需要在自己的进程环境或此配置中获得这些值。
-4. 重新加载插件，调用 `codex_companion_status` 检查连接，再用 `codex_list_projects` 和 `codex_list_profiles` 核对工作目录与可用方案。完整工具清单见[插件说明](plugins/codex-companion/README.md)。
+运行 `python3 -B tools/companion/setup.py` 会自动生成一份**已填好本机真实绝对路径**的标准 `mcpServers` JSON（直接适配 Antigravity、Claude Code、Cursor、Windsurf 或任意 stdio MCP 客户端）。
+
+若使用 **Antigravity**：在交互确认时选择同步插件，或显式传入 `--install-antigravity-plugin`，脚本才会将 `plugins/codex-companion` 和生成的 `mcp_config.json` 写入 `~/.gemini/config/plugins/codex-companion`（默认绝不未经确认改动用户主目录）。重新加载插件后，调用 `codex_companion_status`、`codex_list_projects` 与 `codex_list_profiles` 验证连接。完整工具清单见[插件说明](plugins/codex-companion/README.md)。
 
 ## 连接非本地 / 网页端 Agent（`tools/mcp-bridge`）
 
